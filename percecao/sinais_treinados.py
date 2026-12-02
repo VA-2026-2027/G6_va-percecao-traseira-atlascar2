@@ -63,7 +63,7 @@ CATEGORIA = {c: (0 if c in _PROIBICAO else 1 if c in _PERIGO else 2 if c in _OBR
 
 
 class ReconhecedorSinais:
-    def __init__(self, det_pt, cls_pt=None, pt_pt=None, conf=0.30, imgsz=1280,
+    def __init__(self, det_pt, cls_pt=None, pt_pt=None, conf=0.50, imgsz=1280,
                  conf_cls=0.50, conf_pt=0.80, margem=0.15):
         from ultralytics import YOLO
         self.det = YOLO(det_pt)

@@ -12,6 +12,8 @@ def exportar_csv(resultados, caminho):
                 for j, bb in enumerate(bbs):
                     tipo = gr.get("tipo", [])
                     cl = tipo[j] if j < len(tipo) else ""
+                    if "," in cl or '"' in cl:     # nomes de sinais com vírgula (CSV válido)
+                        cl = '"' + cl.replace('"', '""') + '"'
                     sc = gr["sc"][j]
                     oid = _campo(gr, "id", j, "")
                     d = _campo(gr, "dist", j)

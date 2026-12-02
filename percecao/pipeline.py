@@ -30,6 +30,11 @@ class Config:
     sinais_cls: str = "modelos/sinais_cls.pt"
     sinais_pt: str = "modelos/sinais_pt_cls.pt"   # sinais PORTUGUESES (treino/sinais_pt.py)
     sinais_classico: bool = True     # se não houver modelos treinados
+    # legenda "Orbbec RGB" que a gravação da câmara escreve no canto superior esquerdo
+    # (x0, y0, x1, y1 em frações da imagem). As letras ("O", "bb") eram lidas como sinais
+    # redondos e como STOP: na volta real, 30 dos 146 sinais "vistos" eram letras da legenda.
+    # None = sem legenda (por exemplo, a imagem do usb_cam em direto).
+    zona_legenda: tuple = (0.0, 0.0, 0.30, 0.105)
     ttc: bool = True
     limiar_risco: float = 1.0        # TTC (s): perigo se TTC <= isto
     seguranca: bool = True
@@ -77,9 +82,13 @@ class Pipeline:
         cfg = self.cfg
         res = self.det.detetar(frame)
         if self.rec_sinais is not None:
-            res["sinais"] = msinais.combinar(res["sinais"], self.rec_sinais.detetar(frame))
+            # com os modelos treinados, o STOP vem do GTSRB (B2): o "stop sign" genérico do COCO
+            # dava sobretudo falsos positivos (letras da legenda, costas de sinais, candeeiros)
+            res["sinais"] = self.rec_sinais.detetar(frame)
         elif cfg.sinais_classico:
             res["sinais"] = msinais.combinar(res["sinais"], msinais.detetar(frame))
+        if cfg.zona_legenda:
+            res["sinais"] = _fora_da_legenda(res["sinais"], frame.shape, cfg.zona_legenda)
         if self.det_linhas is not None:
             # as caixas dos agentes não são linhas
             res["linhas"] = self.det_linhas.detetar(
@@ -123,3 +132,17 @@ class Pipeline:
                     mudar_dir=mud.get("direita", (None,))[0],
                     livre_atras=seg.get("livre_atras"),
                     alertas=" | ".join(a for _, a in seg.get("alertas", [])))
+
+
+def _fora_da_legenda(gr, forma, zona, max_sobrep=0.3):
+    """Tira as caixas que estão sobretudo dentro da legenda gravada na imagem."""
+    H, W = forma[:2]
+    zx0, zy0, zx1, zy1 = zona[0] * W, zona[1] * H, zona[2] * W, zona[3] * H
+    manter = []
+    for i, (x, y, w, h) in enumerate(gr.get("bb", [])):
+        ix = max(0.0, min(x + w, zx1) - max(x, zx0))
+        iy = max(0.0, min(y + h, zy1) - max(y, zy0))
+        if ix * iy <= max_sobrep * max(w * h, 1e-6):
+            manter.append(i)
+    return {k: ([v[i] for i in manter] if isinstance(v, list) and len(v) == len(gr.get("bb", [])) else v)
+            for k, v in gr.items()}

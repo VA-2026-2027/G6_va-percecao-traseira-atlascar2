@@ -46,15 +46,18 @@ import numpy as np
 PARAMS = dict(
     # --- geometria da vista de cima ---
     hfov=66.0,            # campo de visão horizontal (graus). Astra Pro ~66°
-    altura=1.75,          # altura da câmara (m) no ATLASCAR2 (~1,75 m): dá a escala em metros
-                          #   (igual ao CAM_Z do .env e ao altura_camara do nó ROS)
+    altura=1.45,          # altura da câmara (m): dá a escala em metros (igual ao CAM_Z do .env e ao
+                          #   altura_camara do nó ROS). Com 1,75 m as distâncias saíam ~28 % maiores:
+                          #   pela largura dos carros (1,8 m) e dos autocarros (2,55 m) na volta real, a
+                          #   altura que torna as distâncias coerentes é ~1,45 m (com o horizonte a 0,356).
+                          #   Confirmar com fita métrica (do chão ao centro da lente).
     horizonte=None,       # linha do horizonte (fração da altura); None = automático: fixo se a
                           #   resolução estiver em horizonte_conhecido, senão pelo ponto de fuga
     # Câmara traseira do ATLASCAR2 (Orbbec Astra Pro, cor gravada a 640x480): está FIXA no
     # carro, por isso o horizonte é praticamente constante — medido na volta real, o ponto de
     # fuga da estrada fica a ~175 px de 480 em vários troços. O ponto de fuga automático
     # escolhia bermas e carros estacionados e dava ~250 px (distâncias e linhas erradas).
-    horizonte_conhecido={(640, 480): 0.365},
+    horizonte_conhecido={(640, 480): 0.356},
     horizonte_ini=0.52,   # valor inicial, até haver estimativa pelo ponto de fuga
     v_base=0.92,          # linha mais baixa usada (fração da altura): corta capô / OSD
     frac_topo=0.20,       # topo da vista: 20% do caminho do horizonte até à base

@@ -52,7 +52,7 @@ class NoVisualizador(Node):
         P("image_topic", "/atlascar2/camera_tras/image_raw/compressed")
         P("comprimida", True)
         P("pasta_projeto", os.environ.get("VA_PROJETO", "/ws/projeto"))
-        P("altura_camara", 1.75)              # m (marcadores 3D e geometria das linhas)
+        P("altura_camara", 1.45)              # m (marcadores 3D e geometria das linhas)
         P("frame_corpo", "camera_tras_link")  # referencial dos marcadores 3D
         P("limiar_risco", 1.0)                # TTC (s): caixa vermelha se <= isto
         P("camara_traseira", True)

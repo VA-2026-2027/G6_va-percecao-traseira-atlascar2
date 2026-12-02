@@ -21,7 +21,7 @@ x-ros: &ros
     RMW_IMPLEMENTATION: rmw_fastrtps_cpp
     CAM_X: ${CAM_X:--0.50}
     CAM_Y: ${CAM_Y:-0.00}
-    CAM_Z: ${CAM_Z:-1.75}
+    CAM_Z: ${CAM_Z:-1.45}
     CAM_ROLL: ${CAM_ROLL:-0.0}
     CAM_PITCH: ${CAM_PITCH:-0.0}
     CAM_YAW: ${CAM_YAW:-3.14159}

@@ -21,7 +21,7 @@
     seguranca_params: "{}"         # JSON, ex. '{"dist_seguranca": 15}'
     limiar_risco: 1.0              # TTC (s): perigo só com 1 s ou menos
     camara_traseira: true
-    altura_camara: 1.75            # m (igual ao CAM_Z do .env; medido ~1,75 m)
+    altura_camara: 1.45            # m (igual ao CAM_Z do .env; calibrado pela largura dos veículos)
     # --- grelha local (aula 10): nav_msgs/OccupancyGrid no base_link, zona ATRÁS ---
     publicar_grelha: true
     frame_grelha: base_link
@@ -40,7 +40,7 @@
   ros__parameters:
     image_topic: /atlascar2/camera_tras/image_raw/compressed   # a mesma da perceção (.env)
     comprimida: true
-    altura_camara: 1.75
+    altura_camara: 1.45
     limiar_risco: 1.0
     camara_traseira: true
     estacionamento: false          # guias de estacionamento no desenho

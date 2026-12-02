@@ -86,7 +86,10 @@ def main():
         gt = json.load(open(a.gt, encoding="utf-8"))
         gt = [gt.get(n, {"bb": [], "classe": []}) if isinstance(gt, dict) else gt[i]
               for i, n in enumerate(imgs)]
-        fonte = f"anotação manual ({a.gt})"
+        if os.path.basename(a.gt) == "gt_referencia.json":   # caixas do YOLO11x, não anotação
+            fonte = f"referência yolo11x.pt (conf >= 0.5), caixas em {a.gt} (não é anotação manual)"
+        else:
+            fonte = f"anotação manual ({a.gt})"
     else:
         from ultralytics import YOLO
         ref = YOLO(a.ref)
