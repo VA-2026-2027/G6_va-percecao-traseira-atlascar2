@@ -13,10 +13,10 @@ aplicação para analisar as gravações fora de linha.
 | | |
 |---|---|
 | **Sensor** | Orbbec Astra Pro (RGB-D), USB; cor 1280×720 a 15 fps (`usb_cam`), profundidade pelo driver Orbbec |
-| **Posição no carro** | `camera_tras_link`, traseira, a olhar para trás: x = −0,50 m, y = 0, z ≈ 1,75 m, yaw = π em relação ao `base_link` (valores no `.env`) |
+| **Posição no carro** | `camera_tras_link`, traseira, a olhar para trás: x = −0,50 m, y = 0, z ≈ 1,45 m, yaw = π em relação ao `base_link` (valores no `.env`) |
 | **Driver ROS 2** | `ros-jazzy-usb-cam` (cor); `OrbbecSDK_ROS2` (profundidade, `Dockerfile.rgbd`) |
 | **Saídas** | `/g06/grelha_local`, `/g06/percecao/*`, `/g06/visualizacao/*`, `/g06/reacao/*`, `/g06/caminho_local`, `/g06/estado` |
-| **Documentos** | [Plano de projeto](docs/plano_de_projeto_G6.pdf) |
+| **Documentos** | [Plano de projeto](entrega/Plano_de_Projeto_G6.pdf) · [Relatório](entrega/Relatorio_G6.pdf) · [Apresentação](entrega/Apresentacao_G6.pdf) ([PPT](entrega/Apresentacao_G6.pptx)) |
 
 **Conteúdo:** [Arquitetura](#arquitetura) · [Como correr](#como-correr) · [Dados](#dados) ·
 [Resultados](#resultados) · [Métodos](#métodos) · [Aplicação fora de linha](#aplicação-fora-de-linha) ·
@@ -152,15 +152,32 @@ completo. Figuras: `python tools/figura_grelha.py data/passeio_20261120_091854/r
 |---|---|
 | Imagens com as duas linhas da faixa / com pelo menos uma | 6 % / 43 % (ruas urbanas, muitas sem marcas) |
 | Veículos / peões / duas rodas por imagem (média) | 5,1 / 0,25 / 0,02 |
-| Veículo na nossa faixa atrás do carro | 41 % do tempo (31 % a distância segura, 10 % perto) |
+| Veículo na nossa faixa atrás do carro | 41 % do tempo (25 % a distância segura, 16 % perto, com a altura calibrada de 1,45 m; com 1,75 m eram 31 % e 10 %) |
 | Mudança de faixa possível (perceção): esquerda / direita | 62 % / 77 % |
 | Imagens com algum aviso | 35 % |
-| Sinais mais vistos | STOP, contornar pela direita (D3a), lomba (A2a), cedência de passagem (B1), trânsito proibido (C2), paragem e estacionamento proibidos (C16), limites de 50 e 60 km/h |
+| Sinais reais vistos (verificados à mão) | 63 passagens; mais frequentes: lomba, trânsito proibido, contornar pela direita (D3a), STOP, estacionamento proibido, limites de velocidade |
 
 ![Grelha local e A* em três instantes da volta real](docs/img/grelha_instantes.png)
 
 ![Deteções por imagem](docs/img/volta_deteccoes.png)
 ![Distância ao veículo que segue atrás](docs/img/volta_distancia.png)
+
+### Verificação manual na volta
+
+Sem anotação manual, verificou-se à mão o que o sistema dizia ter visto: as deteções de cada
+sinal e de cada peão foram agrupadas no tempo (seguidas, no mesmo sítio, em ≥ 3 imagens) e de
+cada grupo recortou-se a imagem com a maior caixa.
+
+| | Grupos | Reais | Principais erros |
+|---|---|---|---|
+| Sinais (análise de 24/11) | 146 | 63 (43 %) | letras da legenda "Orbbec RGB" (30), costas de sinais (27), candeeiros (11), letras de um painel (7) |
+| Sinais, com os novos filtros | 69 | 53 (77 %) | costas de sinais, candeeiros, o mesmo painel |
+| Peões | 174 | 158 (91 %) | condutor do autocarro pelo para-brisas, ciclista e motociclista, sombras |
+
+Filtros acrescentados em `percecao/pipeline.py`: ignorar a zona da legenda (`zona_legenda`), não
+usar o `stop sign` do COCO quando há modelos de sinais treinados e confiança ≥ 0,5 no detetor de
+sinais (`sinais_treinados.py`). Os valores "com os novos filtros" foram obtidos aplicando-os às
+deteções gravadas; falta repetir a análise da volta com o código corrigido.
 
 ### Deteção de agentes
 
@@ -205,10 +222,18 @@ por linha foram testados e pioravam o alinhamento das linhas com a tinta.
 
 ### Modelo da câmara
 
-Pinhole de chão plano, sem padrão de calibração: o campo de visão (66°) e a altura (1,75 m) dão a
-escala, o horizonte a inclinação. Nos vídeos 640×480 desta câmara o horizonte é fixo (0,365 da
+Pinhole de chão plano, sem padrão de calibração: o campo de visão (66°) e a altura (1,45 m) dão a
+escala, o horizonte a inclinação. Nos vídeos 640×480 desta câmara o horizonte é fixo (0,356 da
 altura, medido na volta real: a câmara está fixa no carro); nas outras resoluções é estimado pela
 mediana do ponto de fuga das retas da imagem (`horizonte_conhecido` em `percecao/linhas.py`).
+
+**Calibração da altura pela largura dos veículos.** Com a altura de 1,75 m as distâncias saíam
+cerca de 28 % maiores (um autocarro a ~13 m aparecia a 17,5 m). Para um veículo visto de frente,
+`altura = largura_real × (v_base − horizonte) / largura_px`, o que não depende da distância focal.
+Com 4 425 carros (1,8 m) e 432 autocarros (2,55 m) na nossa faixa, o ajuste deu 1,39–1,48 m e o
+horizonte a 171 px (0,356 da altura). Ficou 1,45 m (`linhas.py`, `.env`, `params.yaml`, URDF); falta
+confirmar com fita métrica. Com esta altura, o veículo atrás na nossa faixa está a distância segura
+em 25 % do tempo e perto em 16 % (antes 31 % e 10 %).
 
 ### Linhas da faixa (`percecao/linhas.py`), método da Aula 5
 
@@ -296,7 +321,8 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 | `treino/` | treino dos modelos de sinais |
 | `tools/` | métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
 | `va_datasets/` | desenhos dos sinais portugueses (com créditos) e métricas dos treinos; GTSRB, GTSDB e Argoverse descarregam-se com `treino/dados_sinais.py` e `tools/descarregar_argoverse.py` |
-| `docs/` | plano de projeto e figuras do README |
+| `entrega/` | documentos da Parte 1: plano de projeto, relatório e apresentação |
+| `docs/img/` | figuras do README |
 | `.github/workflows/ci.yml` | integração contínua: constrói a imagem e corre os testes |
 
 ## Limitações e trabalho futuro

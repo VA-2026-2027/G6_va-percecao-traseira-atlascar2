@@ -44,3 +44,6 @@ entrega/*
 !entrega/Apresentacao_G6.pdf
 !entrega/Plano_de_Projeto_G6.pdf
 !entrega/Relatorio_G6.pdf
+
+# Treinos rápidos de teste (--rapido)
+va_datasets/runs/*_teste/
