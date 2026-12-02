@@ -132,12 +132,23 @@ Converter a profundidade de um bag em nuvens de pontos:
 
 | Gravação (em `data/`) | Data | Conteúdo |
 |---|---|---|
-| `passeio_20261120_091854/` | 20/11/2026 | **volta real com o ATLASCAR2**: 23 min, 41 804 imagens a 30 fps, cor e profundidade lado a lado (1280×480), e `telemetria.csv` (instante de cada imagem) |
+| `passeio_20261120_091854/` | 20/11/2026 | **volta real com o ATLASCAR2**: 23 min, 41 804 imagens a 30 fps, cor e profundidade lado a lado (1280×480), e `telemetria.csv` (instante de cada imagem). Gravada por engano em vídeo AVI, e não em bag |
+| `g06_camtras_20261120_091854_volta/` | 20/11/2026 | a mesma volta convertida num bag ROS 2 em MCAP (cerca de 3 GB): imagem a cores comprimida (640×480, 30 fps), `camera_info` e `/tf_static` |
 | `g02_camtras_20261104_*_percurso1/` | 04/11/2026 | bags MCAP de teste do sistema de aquisição |
 | `passeio_20261104_160353/` | 04/11/2026 | vídeo de teste lado a lado (10 s) |
 | `videos_teste/` | — | vídeos de câmaras traseiras usados no desenvolvimento |
 
 As gravações não estão no repositório (vários GB): ficam no disco do grupo.
+
+A volta de 20/11 foi convertida para bag com `tools/video_para_mcap.py`, que não precisa de ROS: cada
+imagem a cores do AVI passa a `sensor_msgs/CompressedImage` em `/atlascar2/camera_tras/image_raw/compressed`,
+com o instante da `telemetria.csv`, mais a `camera_info` (campo de visão de 66°) e o `/tf_static` com a pose do
+`.env`. Os tipos das mensagens e o QoS vêm de um bag gravado no carro (`tools/ros2_esquemas.json`) e a pasta
+leva o `metadata.yaml`, por isso reproduz-se com `BAG=g06_camtras_20261120_091854_volta` e o perfil `reproduzir`:
+
+```bash
+python tools/video_para_mcap.py data/passeio_20261120_091854/viagem_lado_a_lado.avi \n    --telemetria data/passeio_20261120_091854/telemetria.csv \n    --saida data/g06_camtras_20261120_091854_volta --metade esquerda
+```
 
 ## Resultados
 
@@ -321,7 +332,7 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 | `main.py` | ponto de entrada da aplicação fora de linha |
 | `modelos/` | modelos de sinais treinados pelo grupo (Git LFS); os YOLO base descarregam-se automaticamente |
 | `treino/` | treino dos modelos de sinais |
-| `tools/` | métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
+| `tools/` | conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
 | `va_datasets/` | desenhos dos sinais portugueses (com créditos) e métricas dos treinos; GTSRB, GTSDB e Argoverse descarregam-se com `treino/dados_sinais.py` e `tools/descarregar_argoverse.py` |
 | `entrega/` | documentos da Parte 1: plano de projeto, relatório e apresentação |
 | `docs/img/` | figuras do README |

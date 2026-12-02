@@ -67,6 +67,20 @@ def _topico_imagem(mcap_path):
     return cands[0][1]
 
 
+def _fps_do_mcap(mcap_path, topico):
+    """fps médio do tópico (n.º de imagens / duração do bag); 0 se não der para saber."""
+    from mcap.reader import make_reader
+    try:
+        with open(mcap_path, "rb") as f:
+            s = make_reader(f).get_summary()
+        cid = next(c.id for c in s.channels.values() if c.topic == topico)
+        n = s.statistics.channel_message_counts.get(cid, 0)
+        dur = (s.statistics.message_end_time - s.statistics.message_start_time) / 1e9
+        return float(min(max((n - 1) / dur, 1.0), 60.0)) if n > 1 and dur > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
 def _frames_do_mcap(mcap_path, topico):
     from mcap_ros2.reader import read_ros2_messages
     for m in read_ros2_messages(mcap_path, topics=[topico]):
@@ -87,10 +101,9 @@ def _frames_do_mcap(mcap_path, topico):
                 img = cv2.cvtColor(data.reshape(h, w), cv2.COLOR_GRAY2BGR)
             else:
                 img = data.reshape(h, w, -1)[:, :, :3]
-        try:
-            t = m.log_time / 1e9
-        except Exception:
-            t = None
+        # log_time é um datetime no mcap_ros2; log_time_ns é o inteiro (ns)
+        t = getattr(m, "log_time_ns", None)
+        t = t / 1e9 if t is not None else None
         if img is not None:
             yield img, t
 
@@ -100,6 +113,8 @@ def exportar_mcap_para_avi(mcap_path, avi_saida, fps=0.0):
     os.makedirs(os.path.dirname(os.path.abspath(avi_saida)), exist_ok=True)
     topico = _topico_imagem(mcap_path)
     print(f"[fontes] rosbag: {mcap_path}  topico={topico}")
+    if fps <= 0:
+        fps = _fps_do_mcap(mcap_path, topico)
     vw = None
     t0 = None
     prim = None
