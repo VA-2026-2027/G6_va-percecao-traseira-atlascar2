@@ -38,5 +38,9 @@ va_datasets/gtsrb_cls/
 va_datasets/gtsdb_yolo_categorias/
 va_datasets/argoverse/
 
-# Relatório e apresentação da entrega: só locais (não vão para o GitHub)
-entrega/
+# Entrega: no GitHub só a apresentação (PPT e PDF), o plano de projeto (PDF) e o relatório (PDF)
+entrega/*
+!entrega/Apresentacao_G6.pptx
+!entrega/Apresentacao_G6.pdf
+!entrega/Plano_de_Projeto_G6.pdf
+!entrega/Relatorio_G6.pdf
