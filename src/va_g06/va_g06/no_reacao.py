@@ -154,9 +154,14 @@ class NoReacao(Node):
         if chave != self._ultimo_texto:                 # só quando o nível/comandos mudam
             self._ultimo_texto = chave
             self.pub_aviso.publish(String(data=texto))
-            log = {"normal": self.get_logger().info, "atencao": self.get_logger().warn,
-                   "perigo": self.get_logger().error}[acao.nivel]
-            log(f"{texto}  {acao.comandos}" if acao.comandos else texto)
+            linha = f"{texto}  {acao.comandos}" if acao.comandos else texto
+            # o rclpy fixa a severidade por linha de código: uma chamada por nível
+            if acao.nivel == "perigo":
+                self.get_logger().error(linha)
+            elif acao.nivel == "atencao":
+                self.get_logger().warn(linha)
+            else:
+                self.get_logger().info(linha)
 
 
 def main(args=None):
