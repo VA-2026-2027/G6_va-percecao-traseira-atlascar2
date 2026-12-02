@@ -145,6 +145,8 @@ As gravações não estão no repositório (vários GB): ficam no disco do grupo
 
 ![Volta real com o ATLASCAR2](docs/img/desenho_volta_real.jpg)
 
+Percurso da volta: [vídeo](docs/img/percurso_volta.mp4).
+
 20 902 imagens (a metade a cores, a 15 fps, a taxa da câmara no carro), analisadas com o pipeline
 completo. Figuras: `python tools/figura_grelha.py data/passeio_20261120_091854/rgb_camara_traseira.mp4 --instantes 15128 15506 15700`.
 
