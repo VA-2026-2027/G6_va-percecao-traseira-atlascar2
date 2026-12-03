@@ -49,8 +49,8 @@ PARAMS = dict(
     altura=1.45,          # altura da câmara (m): dá a escala em metros (igual ao CAM_Z do .env e ao
                           #   altura_camara do nó ROS). Com 1,75 m as distâncias saíam ~28 % maiores:
                           #   pela largura dos carros (1,8 m) e dos autocarros (2,55 m) na volta real, a
-                          #   altura que torna as distâncias coerentes é ~1,45 m (com o horizonte a 0,356).
-                          #   Confirmar com fita métrica (do chão ao centro da lente).
+                          #   altura que torna as distâncias coerentes é ~1,45 m (com o horizonte a 0,356),
+                          #   o mesmo valor medido com fita métrica no carro (do chão ao centro da lente).
     horizonte=None,       # linha do horizonte (fração da altura); None = automático: fixo se a
                           #   resolução estiver em horizonte_conhecido, senão pelo ponto de fuga
     # Câmara traseira do ATLASCAR2 (Orbbec Astra Pro, cor gravada a 640x480): está FIXA no

@@ -13,7 +13,7 @@ aplicação para analisar as gravações fora de linha.
 | | |
 |---|---|
 | **Sensor** | Orbbec Astra Pro (RGB-D), USB; cor 1280×720 a 15 fps (`usb_cam`), profundidade pelo driver Orbbec |
-| **Posição no carro** | `camera_tras_link`, traseira, a olhar para trás: x = −0,50 m, y = 0, z ≈ 1,45 m, yaw = π em relação ao `base_link` (valores no `.env`) |
+| **Posição no carro** | `camera_tras_link`, traseira, a olhar para trás: x = −0,50 m (provisório), y = 0, z = 1,45 m (medido), yaw = π em relação ao `base_link` (valores no `.env`) |
 | **Driver ROS 2** | `ros-jazzy-usb-cam` (cor); `OrbbecSDK_ROS2` (profundidade, `Dockerfile.rgbd`) |
 | **Saídas** | `/g06/grelha_local`, `/g06/percecao/*`, `/g06/visualizacao/*`, `/g06/reacao/*`, `/g06/caminho_local`, `/g06/estado` |
 | **Documentos** | [Plano de projeto](entrega/Plano_de_Projeto_G6.pdf) · [Relatório](entrega/Relatorio_G6.pdf) · [Apresentação](entrega/Apresentacao_G6.pdf) ([PPT](entrega/Apresentacao_G6.pptx)) |
@@ -243,12 +243,13 @@ horizonte no fluxo a 1280×720 do `usb_cam` (222 px, 0,308 da altura), sem preci
 (`inclinacao_camara` no `params.yaml`). Em vídeos de outras câmaras o horizonte é estimado pela
 mediana do ponto de fuga das retas da imagem (`horizonte_auto: true` no nó).
 
-**Calibração da altura pela largura dos veículos.** Com a altura de 1,75 m as distâncias saíam
+**Altura da câmara: medida e confirmada pela largura dos veículos.** Com a altura de 1,75 m as distâncias saíam
 cerca de 28 % maiores (um autocarro a ~13 m aparecia a 17,5 m). Para um veículo visto de frente,
 `altura = largura_real × (v_base − horizonte) / largura_px`, o que não depende da distância focal.
 Com 4 425 carros (1,8 m) e 432 autocarros (2,55 m) na nossa faixa, o ajuste deu 1,39–1,48 m e o
-horizonte a 171 px (0,356 da altura). Ficou 1,45 m (`linhas.py`, `.env`, `params.yaml`, URDF); falta
-confirmar com fita métrica. Com esta altura, o veículo atrás na nossa faixa está a distância segura
+horizonte a 171 px (0,356 da altura). Medida com fita métrica no carro, do chão ao centro da lente, a
+altura é 1,45 m, o que confirma o ajuste; é o valor usado em todo o código (`linhas.py`, `.env`,
+`params.yaml`, URDF). Com esta altura, o veículo atrás na nossa faixa está a distância segura
 em 25 % do tempo e perto em 16 % (antes 31 % e 10 %).
 
 ### Linhas da faixa (`percecao/linhas.py`), método da Aula 5
