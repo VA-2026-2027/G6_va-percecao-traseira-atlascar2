@@ -21,7 +21,8 @@ do CARRO; os campos internos usam o lado da imagem ('img_esq'/'img_dir').
 """
 import numpy as np
 
-from .linhas import PARAMS as PARAMS_LINHAS, chave_ipm, geometria, img_para_chao, lateral_da_linha
+from .linhas import (PARAMS as PARAMS_LINHAS, chave_ipm, geometria, horizonte_fixo, img_para_chao,
+                     lateral_da_linha)
 
 PARAMS = dict(
     largura_carro=1.8,      # m (ATLASCAR2 ~1.75 m)
@@ -65,7 +66,8 @@ class AnaliseSeguranca:
         if lin.get("chave"):
             g = geometria(tuple(lin["chave"]))[0]
         else:
-            y_h = (self.lp["horizonte"] or self.lp["horizonte_ini"]) * H
+            # sem o detetor de linhas: o mesmo horizonte fixo (medido ou pela inclinação)
+            y_h = horizonte_fixo(W, H, self.lp) or self.lp["horizonte_ini"] * H
             g = geometria(chave_ipm(W, H, y_h, self.lp))[0]
         esq, dir_ = lin.get("esq"), lin.get("dir")
         div = lin.get("divisoria")

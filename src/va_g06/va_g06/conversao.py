@@ -109,7 +109,9 @@ def pavimento(res, header, lado_carro):
     lin = res.get("linhas") or {}
     msg = Pavimento(header=header)
     msg.n_linhas = int(lin.get("n", 0))
-    msg.horizonte = _f(lin.get("horizonte"))
+    # sem o detetor de linhas, o horizonte usado nas distâncias está na chave da segurança
+    chave_seg = (res.get("seg") or {}).get("chave")
+    msg.horizonte = _f(lin.get("horizonte", chave_seg[2] if chave_seg else None))
     for chave, lado_img in (("esq", "img_esq"), ("dir", "img_dir")):
         seg = lin.get(chave)
         if seg:

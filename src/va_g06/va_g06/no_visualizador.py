@@ -68,6 +68,7 @@ class NoVisualizador(Node):
         self.desenho, self.conv, self.rec = desenho, conversao, reconstrucao
         self.memoria_sinais = desenho.MemoriaSinais()
         self.estab = Estabilizador()          # caixas suaves no tempo (só no desenho)
+        self._t_ant = None
         self.altura = float(g("altura_camara"))
         self.frame_corpo = g("frame_corpo")
         self.limiar = float(g("limiar_risco"))
@@ -135,10 +136,14 @@ class NoVisualizador(Node):
             return
         res = self.rec.resultados(d["ag"], d["pav"], d["seg"], frame.shape,
                                   self.linhas_params, self.traseira)
-        res["estab"] = self.estab.atualizar(res)   # números de exibição pequenos incluídos
         st = d["img"].header.stamp
-        res["sinais_vistos"] = self.memoria_sinais.atualizar(frame, res["sinais"],
-                                                             st.sec + st.nanosec * 1e-9)
+        t = st.sec + st.nanosec * 1e-9
+        if self._t_ant is not None and t < self._t_ant - 1.0:   # bag reiniciado (--loop)
+            self.memoria_sinais = self.desenho.MemoriaSinais()
+            self.estab = type(self.estab)()
+        self._t_ant = t
+        res["estab"] = self.estab.atualizar(res)   # números de exibição pequenos incluídos
+        res["sinais_vistos"] = self.memoria_sinais.atualizar(frame, res["sinais"], t)
         anot = self.desenho.desenhar(frame, res, ttc_risco=self.limiar,
                                      estacionamento=self.estacionamento)
         ok, enc = cv2.imencode(".jpg", anot, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_q])

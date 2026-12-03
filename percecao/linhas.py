@@ -146,7 +146,21 @@ def horizonte_de_inclinacao(inclinacao, W, H, hfov=66.0):
     return H / 2.0 - f * math.tan(math.radians(inclinacao))
 
 
-# câmara traseira do ATLASCAR2: horizonte medido a 640x480 -> inclinação ~7,96° para baixo
+def horizonte_fixo(W, H, p):
+    """Horizonte (píxel v) dado pelos parâmetros, sem olhar para a imagem: o valor fixado
+    (`horizonte`), o medido para esta resolução (`horizonte_conhecido`) ou o da inclinação da
+    câmara (`inclinacao`). None se for preciso estimá-lo pelo ponto de fuga."""
+    if p.get("horizonte") is not None:
+        return p["horizonte"] * H
+    fixo = (p.get("horizonte_conhecido") or {}).get((W, H))
+    if fixo is not None:
+        return fixo * H
+    if p.get("inclinacao") is not None:
+        return round(horizonte_de_inclinacao(float(p["inclinacao"]), W, H, p["hfov"]) / 2.0) * 2.0
+    return None
+
+
+# câmara traseira do ATLASCAR2: horizonte medido a 640x480 -> inclinação ~7,98° para baixo
 INCLINACAO_ATLASCAR2 = round(inclinacao_de_horizonte(PARAMS["horizonte_conhecido"][(640, 480)],
                                                      640, 480, PARAMS["hfov"]), 2)
 
@@ -491,14 +505,9 @@ class DetetorLinhas:
     def _horizonte(self, frame, excluir, H):
         """Horizonte = mediana do ponto de fuga das linhas retas próximas."""
         p = self.p
-        if p["horizonte"] is not None:
-            return p["horizonte"] * H
-        fixo = (p.get("horizonte_conhecido") or {}).get((frame.shape[1], H))
+        fixo = horizonte_fixo(frame.shape[1], H, p)   # fixado, medido ou pela inclinação
         if fixo is not None:
-            return fixo * H
-        if p.get("inclinacao") is not None:   # a mesma câmara, fixa, noutra resolução
-            y_h = horizonte_de_inclinacao(float(p["inclinacao"]), frame.shape[1], H, p["hfov"])
-            return round(y_h / 2.0) * 2.0
+            return fixo
         self._k += 1
         passo = 3 if len(self._amostras_h) < 60 else 15
         if self._k % passo == 1:
