@@ -78,6 +78,11 @@ class NoPercecao(Node):
         P("limiar_risco", 1.0)                # TTC (s): perigo se <= isto
         P("camara_traseira", True)            # False em vídeos de câmara frontal
         P("altura_camara", 1.45)              # m (escala das distâncias)
+        # inclinação da câmara para baixo (graus): dá o horizonte em QUALQUER resolução (o usb_cam
+        # dá 1280x720; a calibração foi feita a 640x480). horizonte_auto=true -> ponto de fuga
+        # (vídeos de outras câmaras, por exemplo na câmara simulada)
+        P("inclinacao_camara", 7.98)
+        P("horizonte_auto", False)
         P("frame_imagem", "camera_tras_optical_frame")   # se a imagem vier sem frame_id
         P("frame_corpo", "camera_tras_link")  # corpo da câmara (para a pose na grelha)
         # grelha local (aula 10)
@@ -105,6 +110,8 @@ class NoPercecao(Node):
 
         linhas_params = json.loads(g("linhas_params"))
         linhas_params.setdefault("altura", float(g("altura_camara")))
+        if not bool(g("horizonte_auto")):
+            linhas_params.setdefault("inclinacao", float(g("inclinacao_camara")))
         seg_params = json.loads(g("seguranca_params"))
         seg_params["traseira"] = bool(g("camara_traseira"))
         self.limiar = float(g("limiar_risco"))

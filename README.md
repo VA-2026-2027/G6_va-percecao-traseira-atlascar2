@@ -237,8 +237,11 @@ por linha foram testados e pioravam o alinhamento das linhas com a tinta.
 
 Pinhole de chão plano, sem padrão de calibração: o campo de visão (66°) e a altura (1,45 m) dão a
 escala, o horizonte a inclinação. Nos vídeos 640×480 desta câmara o horizonte é fixo (0,356 da
-altura, medido na volta real: a câmara está fixa no carro); nas outras resoluções é estimado pela
-mediana do ponto de fuga das retas da imagem (`horizonte_conhecido` em `percecao/linhas.py`).
+altura, medido na volta real: a câmara está fixa no carro). Daí sai a inclinação da câmara, cerca de
+8° para baixo (`INCLINACAO_ATLASCAR2`), que não muda com a resolução: o nó ROS usa-a para calcular o
+horizonte no fluxo a 1280×720 do `usb_cam` (222 px, 0,308 da altura), sem precisar de nova gravação
+(`inclinacao_camara` no `params.yaml`). Em vídeos de outras câmaras o horizonte é estimado pela
+mediana do ponto de fuga das retas da imagem (`horizonte_auto: true` no nó).
 
 **Calibração da altura pela largura dos veículos.** Com a altura de 1,75 m as distâncias saíam
 cerca de 28 % maiores (um autocarro a ~13 m aparecia a 17,5 m). Para um veículo visto de frente,
@@ -341,8 +344,9 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 ## Limitações e trabalho futuro
 
 - A distância é monocular (chão plano, horizonte fixo): serve para níveis de risco e erra em
-  subidas e descidas. O horizonte foi medido na gravação a 640×480; falta medi-lo para o fluxo a
-  1280×720 do `usb_cam` (até lá, estimado ou fixado em `linhas_params`).
+  subidas e descidas. O horizonte foi medido na gravação a 640×480; a 1280×720 é calculado pela
+  inclinação da câmara, assumindo o mesmo campo de visão de 66° nos dois modos da Astra Pro (a
+  confirmar na primeira volta em direto: o horizonte desenhado deve coincidir com o fundo da estrada).
 - Os carros estacionados ainda não se distinguem dos que circulam: perto deles disparam avisos de
   ângulo morto e de veículo atrás.
 - A volta foi gravada em vídeo; a próxima recolha deve ser em MCAP (`--profile gravar`), com a

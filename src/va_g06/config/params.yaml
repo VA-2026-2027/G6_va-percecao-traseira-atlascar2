@@ -22,6 +22,11 @@
     limiar_risco: 1.0              # TTC (s): perigo só com 1 s ou menos
     camara_traseira: true
     altura_camara: 1.45            # m (igual ao CAM_Z do .env; calibrado pela largura dos veículos)
+    # inclinação da câmara para baixo (graus), do horizonte medido a 640x480 (0,356 da altura).
+    # Dá o horizonte em qualquer resolução: a 1280x720 (usb_cam) fica a 222 px (0,308).
+    # horizonte_auto: true -> ponto de fuga (vídeos de OUTRAS câmaras)
+    inclinacao_camara: 7.98
+    horizonte_auto: false
     # --- grelha local (aula 10): nav_msgs/OccupancyGrid no base_link, zona ATRÁS ---
     publicar_grelha: true
     frame_grelha: base_link

@@ -58,6 +58,12 @@ PARAMS = dict(
     # fuga da estrada fica a ~175 px de 480 em vários troços. O ponto de fuga automático
     # escolhia bermas e carros estacionados e dava ~250 px (distâncias e linhas erradas).
     horizonte_conhecido={(640, 480): 0.356},
+    inclinacao=None,      # inclinação da câmara para baixo (graus). Se a resolução não estiver em
+                          #   horizonte_conhecido, o horizonte sai da geometria em vez do ponto de
+                          #   fuga: y_h = H/2 - f·tan(inclinação), com f = (W/2)/tan(hfov/2). Serve
+                          #   para a MESMA câmara noutra resolução (o nó ROS recebe 1280x720 do
+                          #   usb_cam): a câmara está fixa, por isso a inclinação não muda.
+                          #   INCLINACAO_ATLASCAR2 vem do horizonte medido a 640x480 (~8°).
     horizonte_ini=0.52,   # valor inicial, até haver estimativa pelo ponto de fuga
     v_base=0.92,          # linha mais baixa usada (fração da altura): corta capô / OSD
     frac_topo=0.20,       # topo da vista: 20% do caminho do horizonte até à base
@@ -126,6 +132,23 @@ PARAMS = dict(
 )
 
 _RNG = np.random.default_rng(0)
+
+
+def inclinacao_de_horizonte(frac, W, H, hfov=66.0):
+    """Inclinação da câmara para baixo (graus) a partir do horizonte (fração da altura)."""
+    f = (W / 2.0) / math.tan(math.radians(hfov) / 2.0)
+    return math.degrees(math.atan((H / 2.0 - frac * H) / f))
+
+
+def horizonte_de_inclinacao(inclinacao, W, H, hfov=66.0):
+    """Linha do horizonte (píxel v) de uma câmara inclinada `inclinacao` graus para baixo."""
+    f = (W / 2.0) / math.tan(math.radians(hfov) / 2.0)
+    return H / 2.0 - f * math.tan(math.radians(inclinacao))
+
+
+# câmara traseira do ATLASCAR2: horizonte medido a 640x480 -> inclinação ~7,96° para baixo
+INCLINACAO_ATLASCAR2 = round(inclinacao_de_horizonte(PARAMS["horizonte_conhecido"][(640, 480)],
+                                                     640, 480, PARAMS["hfov"]), 2)
 
 
 # ======================= geometria: vista de cima sem calibração =======================
@@ -473,6 +496,9 @@ class DetetorLinhas:
         fixo = (p.get("horizonte_conhecido") or {}).get((frame.shape[1], H))
         if fixo is not None:
             return fixo * H
+        if p.get("inclinacao") is not None:   # a mesma câmara, fixa, noutra resolução
+            y_h = horizonte_de_inclinacao(float(p["inclinacao"]), frame.shape[1], H, p["hfov"])
+            return round(y_h / 2.0) * 2.0
         self._k += 1
         passo = 3 if len(self._amostras_h) < 60 else 15
         if self._k % passo == 1:

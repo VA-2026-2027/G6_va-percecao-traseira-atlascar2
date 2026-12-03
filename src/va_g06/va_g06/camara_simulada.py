@@ -9,6 +9,7 @@
 Publica (no namespace do nó, normalmente /atlascar2/camera_tras):
   image_raw/compressed   sensor_msgs/CompressedImage   frame_id camera_tras_optical_frame
 """
+import math
 import os
 
 import cv2
@@ -22,7 +23,10 @@ from sensor_msgs.msg import CompressedImage
 def estrada_sintetica(k, w=1280, h=720):
     """Imagem k de uma estrada vista por uma câmara traseira (sem dependências)."""
     img = np.zeros((h, w, 3), np.uint8)
-    hz = int(0.356 * h)                                         # horizonte da câmara real
+    # horizonte da câmara real (inclinada ~7,98° para baixo, campo de visão de 66°): o mesmo
+    # que a perceção calcula para esta resolução (0,356 da altura a 640x480, 0,308 a 1280x720)
+    f = (w / 2.0) / math.tan(math.radians(33.0))
+    hz = int(h / 2.0 - f * math.tan(math.radians(7.98)))
     img[:hz] = (200, 170, 140)                                  # céu
     img[hz:] = (70, 70, 70)                                     # asfalto
     fuga = (w // 2, hz)
