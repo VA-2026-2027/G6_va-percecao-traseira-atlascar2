@@ -247,8 +247,8 @@ Requisitos: Docker (Ubuntu 24.04 com Docker Engine, ou Windows com Docker Deskto
 Git LFS (modelos treinados).
 
 ```bash
-git clone https://github.com/VA-2026-2027/va-percecao-traseira-atlascar2
-cd va-percecao-traseira-atlascar2
+git clone https://github.com/VA-2026-2027/G6_va-percecao-traseira-atlascar2
+cd G6_va-percecao-traseira-atlascar2
 git lfs pull --include="modelos/*"
 docker compose build
 docker compose --profile simulado up                        # sem câmara: câmara simulada
