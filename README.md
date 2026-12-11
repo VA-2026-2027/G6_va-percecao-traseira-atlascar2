@@ -554,6 +554,10 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 | `va_datasets/` | desenhos dos sinais portugueses (com créditos) e métricas dos treinos; GTSRB, GTSDB e Argoverse descarregam-se com `treino/dados_sinais.py` e `tools/descarregar_argoverse.py` |
 | `entrega/` | documentos da Parte 1: plano de projeto, relatório e apresentação |
 | `docs/img/` | figuras do README |
+| `assets/` | ícone da aplicação fora de linha |
+| `data/` | gravações (bags MCAP e vídeos) e a cache da aplicação; não vão para o GitHub ([Dados](#dados)) |
+| `resultados/` | uma pasta por análise da aplicação fora de linha (gerada, não vai para o GitHub) |
+| `.devcontainer/` | ambiente de desenvolvimento do VS Code na mesma imagem Docker |
 | `.github/workflows/ci.yml` | integração contínua: constrói a imagem e corre os testes |
 
 ## Limitações e trabalho futuro

@@ -12,7 +12,7 @@ jobs:
       # PyTorch só CPU no CI: a imagem fica muito mais pequena (o código é o mesmo)
       TORCH_INDEX: https://download.pytorch.org/whl/cpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Modelos treinados (Git LFS; só a pasta modelos/, não os datasets)
         run: git lfs pull --include="modelos/*"
       - name: Construir a imagem
