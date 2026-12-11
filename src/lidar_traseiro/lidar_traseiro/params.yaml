@@ -1,0 +1,104 @@
+# Parâmetros dos nós de perceção.
+# Uso:  ros2 run <pacote> segmentacao_solo_obst --ros-args --params-file params.yaml
+#       ros2 run <pacote> classificacao_objetos --ros-args --params-file params.yaml
+# Atenção: usar sempre casas decimais nos valores reais (0.0, não 0).
+
+segmentacao_solo:
+  ros__parameters:
+    # --- Superfície da estrada -------------------------------------
+    alcance: 20.0               # m, ROI em x e y para o ajuste e a segmentação
+    z_candidatos: 0.6           # m, |z| máx. dos pontos usados no ajuste
+    semente_y_max: 2.0          # m, distância máx. ao eixo do veículo
+    ransac_iter: 150
+    ransac_tol: 0.03            # m
+    inclinacao_max: 0.15        # declive máx. do plano (15 % ~ 8.5 graus)
+    usar_quadrica: true
+    desvio_quadrica_max: 0.25   # m, máx. diferença quádrica-plano
+
+    # --- Janelas de altura (dz = altura acima da superfície) -------
+    dz_acima: 0.05              # m acima da superfície ainda é estrada
+    dz_abaixo: 0.12             # m abaixo da superfície ainda é estrada
+    dz_solo_acima: 0.35         # m acima da superfície ainda é solo (passeio)
+
+    # --- Continuidade por anel -------------------------------------
+    continuidade_por_anel: true
+    lacuna_max: 0.5             # m, salto máx. entre pontos consecutivos do anel
+    passo_elevacao: 2.0         # graus (só se a nuvem não tiver campo 'ring')
+
+    # --- Pré-processamento -----------------------------------------
+    distancia_min: 0.5          # m, distância mínima ao sensor
+    ativar_roi: true            # ROI em base_footprint
+    x_min: -25.0
+    x_max: 5.0
+    y_min: -8.0
+    y_max: 8.0
+    z_min: -1.0
+    z_max: 3.0
+
+    # --- Caixa do próprio veículo (descartada) ---------------------
+    excluir_veiculo: true
+    veiculo_x_min: -1.4
+    veiculo_x_max: 1.4
+    veiculo_y_min: -0.9         # lado direito
+    veiculo_y_max: 0.9          # lado esquerdo
+    veiculo_z_min: -0.3
+    veiculo_z_max: 2.0          # tem de cobrir a instalação do tejadilho
+
+classificacao_objetos:
+  ros__parameters:
+    # --- Áreas (base_footprint) ------------------------------------
+    # Área de agrupamento, com margem em torno da ROI de deteção
+    area_x_min: -20.0
+    area_x_max: 5.0
+    area_y_min: -10.0
+    area_y_max: 10.0
+    # ROI de deteção (centroide do grupo)
+    roi_x_min: -18.0
+    roi_x_max: 0.5
+    roi_y_min: -6.0
+    roi_y_max: 6.0
+    roi_z_min: -0.2
+    roi_z_max: 3.0
+
+    # --- Agrupamento -----------------------------------------------
+    voxel: 0.05                 # m (0.0 desativa)
+    tolerancia: 0.25            # m
+    escala_z: 0.5               # <1 torna a ligação vertical mais tolerante
+    min_pontos: 8               # depois do voxel
+
+    # --- Dimensões observadas (major >= minor; h = z_max - z_min) --
+    peao_major_min: 0.15
+    peao_major_max: 0.75
+    peao_minor_max: 0.65
+    peao_h_min: 0.55
+    peao_h_max: 1.95
+    peao_z_max_min: 1.15
+    veic_major_min: 1.35
+    veic_major_max: 5.70
+    veic_minor_max: 2.20
+    veic_h_min: 0.55
+    veic_h_max: 2.70
+    veic_z_max_min: 0.90
+
+    # --- Diagnóstico -----------------------------------------------
+    diagnostico_cada: 100       # frames entre relatórios (0 desativa)
+
+occupancy_grid:
+  ros__parameters:
+    resolucao: 0.2
+
+    x_min: -20.0
+    x_max: 20.0
+    y_min: -15.0
+    y_max: 15.0
+
+    lacuna_max: 0.6
+    margem_seguranca: 0.5
+
+    sensor_x: -1.0
+    sensor_y: 0.0
+
+    veiculo_x_min: -2.5
+    veiculo_x_max: 2.5
+    veiculo_y_min: -1.0
+    veiculo_y_max: 1.0

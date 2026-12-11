@@ -34,6 +34,12 @@ o crescimento da caixa era da deteção e não conta; se os dois concordam, usa-
 O PERIGO tem histerese: entra com TTC <= ttc_risco em duas atualizações seguidas e só sai
 com TTC > 1,5 x ttc_risco (não pisca).
 
+LiDAR (grupo G04, fusao_lidar.py): quando um objeto da câmara tem par no LiDAR, a distância
+e a posição lateral passam a ser as do LiDAR (métricas) e o TTC é o da variação dessa
+distância (o crescimento da caixa só confirma). Um objeto dentro do alcance do LiDAR que ele
+não confirma precisa de 3 atualizações seguidas para dar PERIGO. Os objetos que só o LiDAR
+vê entram também (seguidor, faixa ao lado, corredor de marcha-atrás, peão atrás).
+
 Lados: numa câmara TRASEIRA a imagem está "espelhada" em relação ao condutor —
 a faixa à ESQUERDA da imagem é a faixa à DIREITA do carro. Os avisos usam o lado
 do CARRO; os campos internos usam o lado da imagem ('img_esq'/'img_dir').
@@ -63,6 +69,7 @@ PARAMS = dict(
     duracao_ttc_dist=0.8,   # s: história mínima para usar o TTC da distância
     dist_vel_max=25.0,      # m: além disto a distância monocular é ruidosa demais para
                             #   derivar uma velocidade (a 40 m, ±3 m em 0,8 s = ±13 km/h)
+    duracao_ttc_lidar=0.5,  # s: história mínima para o TTC da distância do LiDAR
     v_parado=1.5,           # m/s: |v_objeto| abaixo disto (+25 % de |v_carro|) = parado
     v_contrario=-2.0,       # m/s: v_objeto abaixo disto = sentido contrário
     traseira=True,          # câmara TRASEIRA (imagem espelhada). False p/ vídeos de câmara frontal
@@ -127,32 +134,60 @@ class AnaliseSeguranca:
             for chave in ("dist", "lat", "faixa", "vrel", "mov"):
                 gr[chave] = [None] * n
             gr["cortada"] = [False] * n
+            gr["fonte_dist"] = [None] * n
             ttc_caixa = list(gr.get("ttc") or [None] * n)
             gr["ttc"] = [INF] * n
+            d_lidar = gr.get("dist_lidar") or [None] * n
+            l_lidar = gr.get("lat_lidar") or [None] * n
+            confirmado = gr.get("confirmado") or [None] * n
             for i, (x, y, w, h) in enumerate(gr["bb"]):
                 v = y + h
-                if v <= g["y_h"] + 3:                      # acima do horizonte: sem chão
-                    continue
-                X, Y = img_para_chao(x + w / 2.0, v, g)
+                if d_lidar[i] is not None:                 # distância medida pelo LiDAR
+                    X, Y, fonte = float(d_lidar[i]), float(l_lidar[i]), "lidar"
+                else:
+                    if v <= g["y_h"] + 3:                  # acima do horizonte: sem chão
+                        continue
+                    X, Y = img_para_chao(x + w / 2.0, v, g)
+                    fonte = "camara"
                 if not np.isfinite(X) or X > p["dist_max"] or X <= 0:
                     continue
-                cortada = v >= H - 3                       # sai por baixo: está AINDA mais perto
+                cortada = v >= H - 3 and fonte == "camara"  # sai por baixo: está AINDA mais perto
                 borda = x <= 0.01 * W or x + w >= 0.99 * W  # cortada pela borda lateral
                 faixa = self._faixa(X, Y, esq, dir_, g)
                 oid = gr["id"][i] if i < len(gr.get("id", [])) else -1
-                vrel, dur = self._vel(grupo, oid, t, X)
-                X = self._suaviza_d(grupo, oid, t, X)
+                vrel, dur = self._vel(grupo, oid, t, X, fonte)
+                if fonte == "camara":
+                    X = self._suaviza_d(grupo, oid, t, X)
                 mov = self._movimento(v_ego, vrel)
-                ttc = self._ttc(grupo, ttc_caixa[i], X, vrel, dur, v_ego, mov)
+                ttc = self._ttc(grupo, ttc_caixa[i], X, vrel, dur, v_ego, mov, fonte, Y)
                 if vrel is None and _finito(ttc) and ttc > 0 and grupo != "peoes":
                     vrel = X / ttc          # pelo crescimento da caixa: não depende da escala
                 gr["dist"][i], gr["lat"][i], gr["faixa"][i] = X, Y, faixa
                 gr["vrel"][i], gr["cortada"][i], gr["mov"][i], gr["ttc"][i] = vrel, cortada, mov, ttc
+                gr["fonte_dist"][i] = fonte
                 objs.append(dict(grupo=grupo, i=i, d=X, lat=Y, faixa=faixa, vrel=vrel,
-                                 ttc=ttc, cortada=cortada, id=oid, mov=mov, borda=borda))
+                                 ttc=ttc, cortada=cortada, id=oid, mov=mov, borda=borda,
+                                 fonte=fonte, confirmado=confirmado[i]))
+        # objetos que só o LiDAR vê (seguimento e velocidade em fusao_lidar.py)
+        for k, o in enumerate((res.get("lidar") or {}).get("so_lidar", [])):
+            X, Y = o["X"], o["Y"]
+            if not (0 < X <= p["dist_max"]):
+                continue
+            faixa = self._faixa(X, Y, esq, dir_, g)
+            mov = self._movimento(v_ego, o.get("vrel"))
+            ttc = o.get("ttc", INF)
+            if (v_ego is not None and v_ego < -0.3 and mov in ("parado", "")
+                    and abs(Y) < p["largura_carro"] / 2.0 + 0.3):
+                ttc = min(ttc, X / -v_ego)
+            o.update(faixa=faixa, mov=mov, ttc=ttc, d=X, lat=Y)
+            objs.append(dict(grupo="lidar_peao" if o["classe"] == "peao" else "lidar_veic", i=k,
+                             d=X, lat=Y, faixa=faixa, vrel=o.get("vrel"), ttc=ttc, cortada=False,
+                             id=o["id"], mov=mov, borda=False, fonte="lidar", confirmado=True))
         self._limpar(t)
         seg = self._resumo(objs, esq, dir_, v_ego)
         seg["v_ego"], seg["fonte_vel"] = v_ego, fonte_v
+        seg["centro_faixa_img"] = self._centro_faixa(esq, dir_, g)
+        seg["n_lidar"] = sum(1 for o in objs if o.get("fonte") == "lidar")
         seg["chave"] = tuple(lin["chave"]) if lin.get("chave") else \
             chave_ipm(W, H, g["y_h"], self.lp)
         res["seg"] = seg
@@ -188,17 +223,32 @@ class AnaliseSeguranca:
             return "img_dir"
         return "fora"
 
-    def _vel(self, grupo, oid, t, d):
+    def _centro_faixa(self, esq, dir_, g, x=6.0):
+        """Posição lateral (m, + = esquerda da imagem) do centro da faixa do carro, a x m."""
+        L = self._larg or self.p["largura_faixa"]
+        ye = lateral_da_linha(esq, x, g) if esq else None
+        yd = lateral_da_linha(dir_, x, g) if dir_ else None
+        if ye is not None and yd is not None:
+            return (ye + yd) / 2.0
+        if ye is not None:
+            return ye - L / 2.0
+        if yd is not None:
+            return yd + L / 2.0
+        return None
+
+    def _vel(self, grupo, oid, t, d, fonte="camara"):
         """Velocidade de aproximação (m/s, >0 = a aproximar-se) por declive robusto da
-        distância numa janela de tempo. Devolve (vrel ou None, duração da história)."""
+        distância numa janela de tempo. Devolve (vrel ou None, duração da história).
+        As histórias da câmara e do LiDAR são separadas (misturá-las dava saltos)."""
         p = self.p
         if oid is None or oid < 0:
             return None, 0.0
-        hist = [a for a in self._hist.get((grupo, oid), []) if t - a[0] <= p["janela_vel"]]
+        chave = (grupo, oid) if fonte == "camara" else (grupo, oid, fonte)
+        hist = [a for a in self._hist.get(chave, []) if t - a[0] <= p["janela_vel"]]
         hist.append((t, d))
-        self._hist[(grupo, oid)] = hist
+        self._hist[chave] = hist
         dur = hist[-1][0] - hist[0][0]
-        if len(hist) < 4 or dur < p["min_duracao_vel"] or d > p["dist_vel_max"]:
+        if len(hist) < 4 or dur < p["min_duracao_vel"] or (fonte == "camara" and d > p["dist_vel_max"]):
             return None, dur
         return -declive_robusto([a[0] - hist[0][0] for a in hist], [a[1] for a in hist]), dur
 
@@ -213,18 +263,23 @@ class AnaliseSeguranca:
             return "contrario"
         return "segue"
 
-    def _ttc(self, grupo, ttc_caixa, d, vrel, dur, v_ego, mov):
+    def _ttc(self, grupo, ttc_caixa, d, vrel, dur, v_ego, mov, fonte="camara", lat=0.0):
         """TTC final de um objeto: crescimento da caixa x distância x velocidade do carro."""
         p = self.p
         ttc = ttc_caixa if (_finito(ttc_caixa) and ttc_caixa > 0 and grupo != "peoes") else INF
         ttc_d = d / vrel if (vrel is not None and vrel > 0.5 and dur >= p["duracao_ttc_dist"]) else INF
-        if _finito(ttc):
+        if fonte == "lidar" and vrel is not None and dur >= p["duracao_ttc_lidar"]:
+            # distância métrica: o TTC é d / velocidade de aproximação; a caixa só confirmava
+            ttc = d / vrel if vrel > 0.3 else INF
+        elif _finito(ttc):
             if vrel is not None and vrel < -1.0:
                 ttc = INF                     # a distância diz que se afasta: era a caixa
             elif _finito(ttc_d) and 0.5 <= ttc / ttc_d <= 2.0:
                 ttc = math.sqrt(ttc * ttc_d)  # concordam: média geométrica
-        # em marcha-atrás os obstáculos parados aproximam-se à velocidade do carro
-        if v_ego is not None and v_ego < -0.3 and mov in ("parado", ""):
+        # em marcha-atrás os obstáculos parados NO CORREDOR do carro aproximam-se à velocidade
+        # do carro (os de lado não: o carro passa por eles)
+        if (v_ego is not None and v_ego < -0.3 and mov in ("parado", "")
+                and abs(lat) < p["largura_carro"] / 2.0 + 0.3):
             ttc = min(ttc, d / -v_ego)
         return ttc
 
@@ -243,8 +298,8 @@ class AnaliseSeguranca:
     def _limpar(self, t):
         for k in [k for k, h in self._hist.items() if t - h[-1][0] > 5.0]:
             del self._hist[k]
-            self._perigo.pop(k, None)
-            self._em_perigo.discard(k)
+            self._perigo.pop(k[:2], None)
+            self._em_perigo.discard(k[:2])
         for k in [k for k, (_, tk) in self._d.items() if t - tk > 5.0]:
             del self._d[k]
 
@@ -260,7 +315,9 @@ class AnaliseSeguranca:
                 self._perigo[k] = 0
         elif _finito(ttc) and ttc <= lim:
             self._perigo[k] = self._perigo.get(k, 0) + 1
-            if self._perigo[k] >= 2 or o["id"] is None or o["id"] < 0:
+            # dentro do alcance do LiDAR e sem confirmação dele: mais uma confirmação
+            precisa = 3 if o.get("confirmado") is False else 2
+            if self._perigo[k] >= precisa or o["id"] is None or o["id"] < 0:
                 self._em_perigo.add(k)
         else:
             self._perigo[k] = 0
@@ -270,7 +327,7 @@ class AnaliseSeguranca:
     def _resumo(self, objs, esq, dir_, v_ego):
         p = self.p
         alertas = []
-        veics = [o for o in objs if o["grupo"] in ("veic", "duas_rodas")]
+        veics = [o for o in objs if o["grupo"] in ("veic", "duas_rodas", "lidar_veic")]
         # os parados e os de sentido contrário não seguem o carro. Com o carro a andar para a
         # frente, um veículo ainda sem movimento conhecido e cortado pela borda lateral é um
         # estacionado (ou em sentido contrário) a ser ultrapassado: quem nos ultrapassa vem
@@ -330,7 +387,7 @@ class AnaliseSeguranca:
         meia = p["largura_carro"] / 2.0 + 0.3
         corredor = [o for o in objs if abs(o["lat"]) < meia]
         livre = min((o["d"] for o in corredor), default=None)
-        peoes = [o for o in corredor if o["grupo"] == "peoes" and o["d"] < p["dist_peao"]]
+        peoes = [o for o in corredor if o["grupo"] in ("peoes", "lidar_peao") and o["d"] < p["dist_peao"]]
         if peoes:
             alertas.insert(0, ("perigo", f"PEAO ATRAS A {min(o['d'] for o in peoes):.1f} m"))
         marcha_atras = v_ego is not None and v_ego < -0.3

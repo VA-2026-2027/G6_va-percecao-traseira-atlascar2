@@ -5,6 +5,7 @@ Nó 'reacao' — REAGE ao que a perceção traseira vai detetando.
 SUBSCREVE
   percecao/seguranca   va_percecao_msgs/EstadoSeguranca  (do nó 'percecao')
   percecao/agentes     va_percecao_msgs/Agentes          (do nó 'percecao')
+  percecao/estacionamento va_percecao_msgs/Estacionamento (do nó 'percecao'; parte 2)
   <marcha_atras_topic> std_msgs/Bool    o carro está em marcha-atrás?   (opcional)
   <pisca_topic>        std_msgs/String  'esquerda' | 'direita' | ''     (opcional)
                        intenção do condutor de mudar de faixa
@@ -22,6 +23,8 @@ Regras (cada comando fica ativo pelo menos 'retencao_s' segundos, para não pisc
   - duas rodas a aproximar-se             -> ATENCAO ATENCAO_DUAS_RODAS
   - marcha-atrás com peão / obstáculo a < dist_parar  -> PERIGO  PARAR_MARCHA_ATRAS
   - marcha-atrás com obstáculo a < dist_abrandar      -> ATENCAO ABRANDAR_MARCHA_ATRAS
+    (com o assistente de estacionamento ativo manda o nível dele: vermelho -> PARAR,
+     amarelo -> ABRANDAR; ele junta a câmara, o LiDAR do G04 e o trajeto pelo volante)
   - sem dados da perceção há > timeout_s  -> ATENCAO SEM_DADOS_CAMARA
 """
 import math
@@ -30,7 +33,7 @@ import time
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Bool, String
-from va_percecao_msgs.msg import Acao, Agentes, EstadoSeguranca
+from va_percecao_msgs.msg import Acao, Agentes, Estacionamento, EstadoSeguranca
 
 NIVEL = {"normal": 0, "atencao": 1, "perigo": 2}
 
@@ -62,6 +65,9 @@ class NoReacao(Node):
 
         self.create_subscription(EstadoSeguranca, "percecao/seguranca", self._on_seg, 10)
         self.create_subscription(Agentes, "percecao/agentes", self._on_agentes, 10)
+        self.ultimo_estac = None
+        self.create_subscription(Estacionamento, "percecao/estacionamento",
+                                 lambda m: setattr(self, "ultimo_estac", (m, time.monotonic())), 10)
         if g("marcha_atras_topic"):
             self.create_subscription(Bool, g("marcha_atras_topic"),
                                      lambda m: setattr(self, "marcha_atras", bool(m.data)), 10)
@@ -116,7 +122,15 @@ class NoReacao(Node):
             elif "DUAS RODAS" in t:
                 self._ativar("ATENCAO_DUAS_RODAS", "atencao", a.texto.lower())
         # 4) marcha-atrás / estacionamento
-        if self.marcha_atras:
+        est = self.ultimo_estac
+        est = est[0] if est is not None and time.monotonic() - est[1] <= self.timeout else None
+        if est is not None and est.ativo:
+            d = est.distancia_toque if math.isfinite(est.distancia_toque) else est.distancia_minima
+            if est.nivel == "vermelho":
+                self._ativar("PARAR_MARCHA_ATRAS", "perigo", f"obstáculo a {d:.1f} m")
+            elif est.nivel == "amarelo":
+                self._ativar("ABRANDAR_MARCHA_ATRAS", "atencao", f"obstáculo a {d:.1f} m")
+        if self.marcha_atras and (est is None or not est.ativo):
             livre = s.espaco_livre_atras
             peao = any(a.categoria == "peao" and math.isfinite(a.distancia) and a.distancia < self.d_peao
                        and a.faixa == "nossa" for a in (self.ultimos_agentes.agentes

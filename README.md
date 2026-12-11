@@ -8,6 +8,11 @@ portugueses; distância e tempo até à colisão; avisos de segurança; grelha d
 do carro e planeamento local (A*) para avaliar a mudança de faixa. Em ROS 2 e Docker, com uma
 aplicação para analisar as gravações fora de linha.
 
+Na **parte 2** junta-se ao G7 (GNSS/INS, CAN e odometria: velocidade, posição e volante) e ao G04
+(LiDAR Velodyne: distâncias medidas e obstáculos), com um assistente de estacionamento em
+marcha-atrás, mudança de faixa com trajetórias candidatas, minimapa e mapa da volta
+([Parte 2](#parte-2-integração-com-o-g7-e-o-g04)).
+
 ![Deteções na volta real com o ATLASCAR2](docs/img/demo.gif)
 
 | | |
@@ -15,10 +20,12 @@ aplicação para analisar as gravações fora de linha.
 | **Sensor** | Orbbec Astra Pro (RGB-D), USB; cor 1280×720 a 15 fps (`usb_cam`), profundidade pelo driver Orbbec |
 | **Posição no carro** | `camera_tras_link`, traseira, a olhar para trás: x = −0,50 m (provisório), y = 0, z = 1,45 m (medido), yaw = π em relação ao `base_link` (valores no `.env`) |
 | **Driver ROS 2** | `ros-jazzy-usb-cam` (cor); `OrbbecSDK_ROS2` (profundidade, `Dockerfile.rgbd`) |
-| **Saídas** | `/g06/grelha_local`, `/g06/percecao/*`, `/g06/visualizacao/*`, `/g06/reacao/*`, `/g06/caminho_local`, `/g06/estado` |
+| **Saídas** | `/g06/grelha_local`, `/g06/percecao/*`, `/g06/visualizacao/*`, `/g06/reacao/*`, `/g06/caminho_local`, `/g06/estado`, `/g06/trajetoria`, `/g06/candidatas` |
+| **Parceiros (parte 2)** | G7: `/localizacao/eskf3d/odom`, `/localizacao/eskf3d`, `/can/steering_angle` · G04: `/g04/classificacao`, `/g04/obstaculos` |
 | **Documentos** | [Plano de projeto](entrega/Plano_de_Projeto_G6.pdf) · [Relatório](entrega/Relatorio_G6.pdf) · [Apresentação](entrega/Apresentacao_G6.pdf) ([PPT](entrega/Apresentacao_G6.pptx)) |
 
-**Conteúdo:** [Arquitetura](#arquitetura) · [Como correr](#como-correr) · [Dados](#dados) ·
+**Conteúdo:** [Arquitetura](#arquitetura) · [Parte 2](#parte-2-integração-com-o-g7-e-o-g04) ·
+[Como correr](#como-correr) · [Dados](#dados) ·
 [Resultados](#resultados) · [Métodos](#métodos) · [Aplicação fora de linha](#aplicação-fora-de-linha) ·
 [Estrutura do repositório](#estrutura-do-repositório) · [Limitações](#limitações-e-trabalho-futuro)
 
@@ -43,7 +50,10 @@ fora de linha.
 | `camera` (perfil `sensor`) | `usb_cam`, `robot_state_publisher` | — | `/atlascar2/camera_tras/image_raw/compressed`, `/atlascar2/camera_tras/camera_info`, `/tf_static` |
 | `simulador` (perfil `simulado`) | `camara_simulada`, `robot_state_publisher` | — | os mesmos tópicos da câmara (vídeo de `data/` ou estrada sintética) |
 | `reprodutor` (perfil `reproduzir`) | `ros2 bag play` | — | os tópicos do bag (`TOPICOS` no `.env`) |
-| `percecao` | `percecao`, `visualizador`, `reacao` (`va_g06`) | imagem da câmara, `/tf_static`, `/atlascar2/velocidade`, `/atlascar2/pisca`, `/atlascar2/marcha_atras` | tabela seguinte |
+| `percecao` | `percecao`, `visualizador`, `reacao` (`va_g06`) | imagem da câmara, `/tf_static`, G7 e G04 (parte 2), `/atlascar2/velocidade`, `/atlascar2/pisca`, `/atlascar2/marcha_atras` | tabela seguinte |
+| `carro` (perfis `sensor`, `gnss`, `lidar`, `urdf`) | `robot_state_publisher` | — | `/tf_static` do URDF comum (parte 2) |
+| `driver`, `can`, `encoder`, `localizacao` (perfil `gnss`) | do G7 | sensores | `/novatel/oem7/*`, `/can/*`, `/encoder/*`, `/localizacao/*`, TF `map → base_link` |
+| `velodyne`, `velodyne_nuvem`, `lidar` (perfil `lidar`) | do G04 | LiDAR | `/velodyne_points`, `/g04/*` |
 | `planeador` | `local_astar` (`va_planeamento`, comum) | `/g06/grelha_local` | `/g06/caminho_local`, `/g06/estado`, `/g06/zona_proibida` |
 
 ### Tópicos
@@ -85,6 +95,152 @@ Se o caminho chega à faixa pedida, a mudança é possível; se não chega ou o 
 insegura. A perceção publica também a decisão direta em `/g06/percecao/seguranca`
 (`mudar_esquerda` / `mudar_direita`: livre, ocupado ou proibido por linha contínua).
 
+## Parte 2: integração com o G7 e o G04
+
+A câmara junta-se a dois grupos parceiros, que correm na mesma imagem Docker e no mesmo compose:
+
+| Grupo | Sensores | Pacote | Tópicos usados pelo G6 | Para quê |
+|---|---|---|---|---|
+| **G7** | GNSS/INS NovAtel SPAN-IGM, CAN do carro, encoder da roda | `src/va_g07` | `/localizacao/eskf3d/odom` (nav_msgs/Odometry), `/localizacao/eskf3d` (sensor_msgs/NavSatFix), `/can/steering_angle` (ackermann_msgs/AckermannDriveStamped), TF `map → base_link` | velocidade do carro com sinal, posição e rumo, ângulo das rodas |
+| **G04** | LiDAR Velodyne VLP-16 traseiro | `src/lidar_traseiro` | `/g04/classificacao` (std_msgs/String, JSON), `/g04/obstaculos` (sensor_msgs/PointCloud2), no `base_footprint` | posição medida de peões e veículos; obstáculos (muros, pilaretes, arbustos) |
+
+O código dos dois grupos entrou como estava, com três alterações para a integração:
+- **G7:** o ESKF 3D publica também a TF `map → base_link` (parâmetro `publicar_tf`, ligado no
+  compose); os scripts dos sensores estão em `docker/g07/`; um teste mudou de nome
+  (`test_astar_g07.py`) para não chocar com o do planeador comum.
+- **G04:** os tópicos `/percecao/*` passam a `/g04/*` por remapeamento (`lidar.launch.py`), para não
+  chocarem com os dos outros grupos; a pose do Velodyne vem do URDF comum, em vez de uma TF
+  identidade.
+
+```
+Astra Pro ---imagem------------------------------------------> percecao (G6) --> agentes, seguranca,
+NovAtel + CAN + encoder --> localizacao (G7, ESKF 3D) --odom, NavSatFix-->  |     estacionamento,
+                        \---------------- /can/steering_angle ------------->|     manobras, trajetoria,
+VLP-16 --/velodyne_points--> lidar (G04) --/g04/classificacao, obstaculos-->+     grelha_local
+carro (URDF comum) --/tf_static: base_footprint, camera_tras, velodyne, imu_link, gps
+localizacao --/tf: map -> base_link
+```
+
+O **URDF comum** (`src/va_g06/urdf/atlascar2.urdf.xacro`, serviço `carro`) tem a raiz no
+`base_link` do G7 (centro das 4 rodas, 0,305 m acima do chão), o `base_footprint` no chão (o
+referencial do G04), o Velodyne com a pose calibrada pelo G04, a IMU e a antena do G7, a câmara com a
+pose do `.env` e o modelo 3D do carro do G04 (para o RViz e o Foxglove).
+
+### Câmara e LiDAR: o que substitui e o que confirma
+
+| Grandeza | Fonte | Porquê |
+|---|---|---|
+| Distância até 18 m (a zona do G04) | **LiDAR**, substitui a da câmara | é medida; a monocular erra mais com a distância, em subidas e descidas e com a caixa cortada |
+| Distância para lá dos 18 m | câmara | o G04 só classifica até aí |
+| TTC | **distância do LiDAR** a dividir pela velocidade de aproximação (declive robusto da distância nos últimos 2 s, a partir de 0,5 s de seguimento); o crescimento da caixa só confirma | a distância dá o sinal e a escala; o crescimento depende da estabilidade da caixa |
+| Classe | **câmara** | o YOLO distingue carro, camião, mota, bicicleta e peão; o LiDAR só peão ou veículo, pelas dimensões |
+| Objeto que só o LiDAR vê | entra como obstáculo (`lidar_veic`, `lidar_peao`), com seguimento próprio (ID, velocidade, TTC) | fora dos 66° da câmara, contraluz, noite |
+| Objeto que só a câmara vê, dentro da zona do LiDAR | fica, com menos confiança: os avisos precisam de 3 confirmações em vez de 2 | pode ser um falso positivo da câmara |
+
+A associação (`percecao/fusao_lidar.py`) projeta as caixas do LiDAR na imagem, compensa o
+movimento do carro entre os dois instantes e emparelha por sobreposição horizontal e diferença de
+distância. Cada agente publicado diz de onde vem a distância (`fonte_distancia`: `camara` ou
+`lidar`) e se o LiDAR o confirma (`confirmado_lidar`).
+
+### Velocidade, posição e percurso (G7)
+
+- A velocidade do ESKF 3D substitui a estimada pela câmara, que fica de reserva se o G7 se calar
+  mais de 1 s. A marcha-atrás sai do sinal da velocidade.
+- **Minimapa** no canto da imagem anotada: o percurso com o norte para cima (janela de 160 m), o
+  rumo do carro, os avisos no sítio onde aconteceram e a distância percorrida.
+- **Mapa da volta** (`mapa_volta.html`, sobre o OpenStreetMap, e `mapa_volta.png`): fica em
+  `data/mapa_<data>_<hora>/` ao parar o compose e em `resultados/` na aplicação fora de linha.
+
+Na sessão de 26/11 do G7 (19,8 min, 5,34 km; uma volta do G7, não a da câmara do G6), o percurso
+do ESKF 3D segue a estrada também no parque subterrâneo, sem GNSS; com a posição da NovAtel
+(INSPVA) o mesmo troço dá um salto de quase 300 m.
+
+![Mapa da volta, a partir da gravação do G7](docs/img/mapa_volta_g7.png)
+
+### Estacionamento em marcha-atrás
+
+`percecao/estacionamento.py`, como os sensores de estacionamento dos carros de série:
+- **liga-se sozinho** quando o carro recua (velocidade < −0,15 m/s durante 0,3 s, ou
+  `/atlascar2/marcha_atras`) e desliga-se ao seguir para a frente ou 15 s depois de deixar de recuar;
+- **três setores** (esquerda, centro e direita do carro): verde a menos de 3 m, amarelo a menos de
+  1,5 m e vermelho a menos de 0,6 m do para-choques, com um bip cada vez mais rápido, contínuo no
+  vermelho;
+- **linhas-guia que curvam com o volante**: o ângulo das rodas vem do CAN do G7; sem CAN, do que
+  explica a rotação vista pela câmara. Estão coloridas pela distância e dão a distância até tocar ao
+  longo do trajeto previsto;
+- **obstáculos** da câmara (a face mais próxima de cada objeto no chão: um carro estacionado ao
+  lado não entra no caminho) e da nuvem de obstáculos do G04, guardados num referencial fixo ao
+  chão. O que sai da imagem por baixo continua a contar pela odometria (`~` no cartão).
+
+A reação usa o nível do assistente (vermelho → `PARAR_MARCHA_ATRAS`, amarelo →
+`ABRANDAR_MARCHA_ATRAS`) e o painel mostra o mesmo espaço livre. Enquanto está ligado, as
+etiquetas dos objetos deixam de mostrar a distância e o TTC de condução, que medem outra coisa
+(a base da caixa) e contradiziam a folga do cartão.
+
+Na volta 5 (só a câmara: sem CAN nem LiDAR), as duas manobras:
+- **Junto a uma carrinha (358–388 s):** verde a partir dos 371 s (2,7 m), amarelo aos 375 s, vermelho
+  (PARE) dos 377 aos 384 s, ao passar junto à esquina da carrinha; o condutor parou aos ~386 s.
+  Nos últimos metros a carrinha já está abaixo da imagem e a distância vem da memória (`~`).
+- **Entre carros estacionados (936–976 s):** os carros parados ao lado não dão alarme; PARE aos
+  953–957 s, ao passar junto de um carro preto em diagonal; no resto, livre ou verde.
+
+![Assistente de estacionamento na volta 5 (376 s, amarelo a 1,0 m; matrícula desfocada)](docs/img/estacionamento.jpg)
+
+### Mudança de faixa com trajetórias candidatas (Frenet)
+
+`percecao/manobras.py`, como no guia da parte 2:
+- **estrada:** a rota do G7 à volta do carro (CSV lat,lon em `ROTA`, no `.env`); sem rota, uma
+  reta pelo centro da faixa vista atrás; sem rota nem linhas (parques, ruas sem marcas) não há
+  faixas para mudar e fica a regra simples da parte 1;
+- **candidatas:** ficar, esquerda e direita, com perfil lateral quíntico (sem saltos de velocidade
+  nem de aceleração lateral), em 3, 4 e 5 s;
+- **invalidação:** os veículos e duas rodas de trás (câmara e LiDAR), previstos a velocidade
+  constante. Uma candidata é inválida se se cruza com um deles, se deixa menos de 1 s a quem vem na
+  faixa de destino, ou se atravessa uma linha contínua;
+- **escolha:** a válida com menor aceleração lateral; com o pisca, a do lado pedido.
+
+O estado `mudar_esquerda`/`mudar_direita` de `/g06/percecao/seguranca` passa a vir das
+candidatas; `/g06/trajetoria` tem a escolhida e `/g06/candidatas` todas, para o RViz.
+
+Na volta 5 (só a câmara, sem rota nem velocidade verdadeira) as linhas da faixa só se veem em
+dois troços de estrada:
+- **395–465 s:** as candidatas estiveram ativas 21 s (no resto o carro estava parado, em
+  marcha-atrás ou sem linhas). Esquerda: proibida pela linha contínua 58 % do tempo, livre 36 %,
+  ocupada 6 %. Direita: livre 80 %, ocupada 20 %, pelos carros estacionados ao nosso lado. Sem
+  pisca, a escolhida foi sempre ficar na faixa.
+- **255–345 s:** é o troço mais rápido e a câmara só estimou a velocidade em 4 % das imagens,
+  por isso as candidatas quase não correram. É o que a velocidade do G7 resolve.
+
+A volta 5 é urbana e quase sem ultrapassagens, por isso serve para verificar que não há avisos
+falsos, não para medir mudanças de faixa reais. Essa validação fica para a volta com os três
+sensores.
+
+### Tópicos novos
+
+| Tópico | Tipo | frame_id | Conteúdo |
+|---|---|---|---|
+| `/g06/percecao/estacionamento` | va_percecao_msgs/Estacionamento | `base_link` | ativo, nível, distância mínima e até tocar, setores, bip, ângulo das rodas usado, trajeto previsto, obstáculos em memória |
+| `/g06/percecao/manobras` | va_percecao_msgs/Manobras | `base_link` | candidatas (lado, duração, válida, motivo, custo, pontos) e a escolhida |
+| `/g06/trajetoria` | nav_msgs/Path | `base_link` | a candidata escolhida |
+| `/g06/candidatas` | visualization_msgs/MarkerArray | `base_link` | as candidatas: verde a escolhida, branco as válidas, vermelho as inválidas |
+
+### Correr com os três grupos
+
+```bash
+# no carro: câmara + GNSS, CAN e encoder + LiDAR, tudo num só bag em data/
+docker compose --profile sensor --profile gnss --profile lidar --profile gravar up
+# depois, a partir do bag (a perceção do G6 refaz-se; o G7 e o G04 vêm do bag)
+BAG=g06_atlascar2_<data>_<hora>_<percurso> docker compose --profile reproduzir up
+```
+
+- O gravador guarda a câmara, o `/velodyne_points`, `/novatel/oem7/*`, `/can/*`, `/encoder/*`,
+  `/localizacao/*`, os objetos e obstáculos do G04, `/g06/*` (sem a imagem anotada) e as TF.
+- A ligação aos sensores está no `.env`: `OEM7_*` (recetor), `CAN_*` (CAN e ângulo de direção,
+  calibrados pelo G7), `ENCODER_*`, `VELODYNE_IP` e `ROTA`.
+- Num bag só com os sensores do G7 (sem `/localizacao/*`), o ESKF corre ao lado:
+  `docker compose up localizacao` noutro terminal. Num bag só com o LiDAR (como os do G04):
+  `TOPICOS=/velodyne_points` no `.env` e `docker compose up lidar carro` noutro terminal.
+
 ## Como correr
 
 Requisitos: Docker (Ubuntu 24.04 com Docker Engine, ou Windows com Docker Desktop, sem sensores) e
@@ -104,7 +260,8 @@ BAG=<pasta_em_data> docker compose --profile reproduzir up  # com um bag gravado
   com *Display frame* `base_link`: `/g06/grelha_local`, `/g06/caminho_local`,
   `/g06/visualizacao/marcadores`; painel Image: `/g06/visualizacao/imagem_anotada/compressed`).
   Em Linux também `--profile rviz`.
-- **Gravar** a câmara e os resultados em `data/`: juntar `--profile gravar`.
+- **Gravar** os sensores ligados e os resultados num só bag em `data/`: juntar `--profile gravar`
+  (fica em `data/g06_atlascar2_<data>_<hora>_<PERCURSO>/`).
 - **Outro tópico de imagem** (por exemplo num bag de outro sistema): `IMAGE_TOPIC` no `.env` e,
   para `sensor_msgs/Image` sem compressão, `COMPRIMIDA=false`; vale para a perceção, a
   visualização e o `--profile reproduzir`, sem reconstruir a imagem.
@@ -308,10 +465,11 @@ A perceção precisa da velocidade do carro para distinguir um carro estacionado
 (os dois aparecem atrás, no mesmo sítio), para a regra dos 2 segundos e para a marcha-atrás. Vem,
 por ordem:
 
-1. **de outro sensor**: `std_msgs/Float32` em m/s (negativa em marcha-atrás) no tópico
-   `velocidade_topic` (`/atlascar2/velocidade`). Deixa de contar se não chegar durante
-   `velocidade_timeout_s` (1 s). Na aplicação fora de linha, lê-se do bag se lá estiver
-   (`Float32` num tópico com "velocidade"/"speed", `nav_msgs/Odometry` ou `TwistStamped`);
+1. **de outro sensor**: o ESKF 3D do G7 (`/localizacao/eskf3d/odom`, `twist.linear.x`) ou, sem
+   ele, `std_msgs/Float32` em m/s (negativa em marcha-atrás) em `velocidade_topic`
+   (`/atlascar2/velocidade`). Deixa de contar se não chegar durante `velocidade_timeout_s` (1 s).
+   Na aplicação fora de linha, lê-se do bag se lá estiver (o ESKF 3D, o INSPVA da NovAtel, um
+   `Float32` com "velocidade"/"speed" no nome, `Odometry` ou `TwistStamped`);
 2. **da própria câmara**, enquanto não houver a verdadeira: o chão está parado, por isso, visto de
    cima (modelo de chão plano, entre 3 e 10 m atrás), desliza à velocidade do carro. O deslizamento
    mede-se por correlação de fase entre imagens seguidas, só com a textura do asfalto (a sombra do
@@ -383,10 +541,12 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 |---|---|
 | `Dockerfile`, `compose*.yaml`, `.env` | imagem e serviços (estrutura do modelo da Aula 10) |
 | `Dockerfile.rgbd` | imagem do driver de profundidade da Orbbec |
-| `src/va_g06/` | nós `percecao`, `visualizador`, `reacao`, `camara_simulada`; launch; URDF da câmara; `config/` |
-| `src/va_percecao_msgs/` | mensagens do grupo (`Agentes`, `Pavimento`, `EstadoSeguranca`, `Acao`, …) |
+| `src/va_g06/` | nós `percecao`, `visualizador`, `reacao`, `camara_simulada`; launch; URDF da câmara e URDF comum do carro (`urdf/atlascar2.urdf.xacro`, com as malhas do G04); `config/` |
+| `src/va_percecao_msgs/` | mensagens do grupo (`Agentes`, `Pavimento`, `EstadoSeguranca`, `Acao`, `Estacionamento`, `Manobras`, …) |
 | `src/va_planeamento/` | grelha local e A* comuns a todos os grupos (sem alterações) |
-| `percecao/` | núcleo de processamento e aplicação fora de linha |
+| `src/va_g07/`, `docker/g07/` | do **G7** (GNSS/INS, CAN, encoder, ESKF 3D, rota): pacote e scripts dos sensores |
+| `src/lidar_traseiro/` | do **G04** (Velodyne VLP-16): segmentação do solo e classificação de objetos |
+| `percecao/` | núcleo de processamento e aplicação fora de linha; parte 2 em `fusao_lidar.py`, `estacionamento.py`, `manobras.py`, `localizacao.py`, `mapa.py` e `desenho_nav.py` |
 | `main.py` | ponto de entrada da aplicação fora de linha |
 | `modelos/` | modelos de sinais treinados pelo grupo (Git LFS); os YOLO base descarregam-se automaticamente |
 | `treino/` | treino dos modelos de sinais |
@@ -403,11 +563,21 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
   inclinação da câmara, assumindo o mesmo campo de visão de 66° nos dois modos da Astra Pro (a
   confirmar na primeira volta em direto: o horizonte desenhado deve coincidir com o fundo da estrada).
 - A velocidade estimada pela câmara é aproximada (depende da altura e do horizonte, como a
-  distância) e falha com o asfalto muito claro ou na sombra do carro (fica desconhecida). A
-  velocidade verdadeira de outro grupo substitui-a: o gravador (`--profile gravar`) ainda não grava
-  `/atlascar2/velocidade`, é preciso acrescentá-lo quando se souber o tópico.
-- A volta foi gravada em vídeo; a próxima recolha deve ser em MCAP (`--profile gravar`), com a
-  profundidade, o `/tf_static` e a velocidade do carro.
+  distância) e falha com o asfalto muito claro, na sombra do carro e nos troços mais rápidos
+  (na volta 5, entre os 260 e os 340 s), ficando desconhecida. A do G7 substitui-a sempre que chega.
+- **Parte 2:** ainda não há uma gravação com os três sensores ao mesmo tempo (a volta 5 da câmara
+  e as gravações do G7 são voltas diferentes). A fusão com o LiDAR está testada com dados
+  sintéticos, a velocidade e o percurso com as gravações do G7 (sem câmara) e o estacionamento e
+  as manobras com a volta 5 (só a câmara); a validação conjunta fica para a primeira volta com os
+  três (`--profile sensor --profile gnss --profile lidar --profile gravar`).
+- A câmara só vê o chão a partir de ~2,2 m do para-choques: mais perto, o assistente de
+  estacionamento conta com a memória (odometria) e com o LiDAR. Os carros de série usam ultrassons
+  nesse último metro.
+- A posição da câmara (`CAM_X`), a do para-choques (`x_para_choques`, −1,70 m) e a largura do carro
+  devem ser medidas no carro.
+- Na volta 5 não havia volante nem velocidade verdadeira: o ângulo das rodas veio da rotação vista
+  pela câmara, que sobrestima as curvas apertadas (arbustos e paralaxe).
+- O mapa HTML da volta precisa de internet para o fundo do OpenStreetMap; o minimapa e o PNG não.
 - As métricas de deteção na volta são em relação a um modelo de referência; falta uma anotação
   manual.
 - O classificador português foi treinado com imagens sintéticas; a 640×480 os sinais ao longe têm

@@ -41,7 +41,11 @@ services:
     profiles: [reproduzir]
     command: >
       ros2 bag play /data/${BAG:-indicar_BAG} --loop
-      --topics ${TOPICOS:-${IMAGE_TOPIC:-/atlascar2/camera_tras/image_raw/compressed} /tf /tf_static}
+      --topics ${TOPICOS:-${IMAGE_TOPIC:-/atlascar2/camera_tras/image_raw/compressed}
+      /atlascar2/camera_tras/camera_info /tf /tf_static
+      /localizacao/eskf3d /localizacao/eskf3d/odom /can/steering_angle
+      /novatel/oem7/inspva /novatel/oem7/fix
+      /velodyne_points /g04/classificacao /g04/classificacao_markers /g04/obstaculos}
 
   percecao:
     <<: *ros
@@ -49,6 +53,7 @@ services:
       ros2 launch va_g06 percecao.launch.py namespace:=/${GRUPO:-g06}
       modelo:=${MODELO:-modelos/yolo11n.pt} imgsz:=${IMGSZ:-640}
       image_topic:=${IMAGE_TOPIC:-/atlascar2/camera_tras/image_raw/compressed} comprimida:=${COMPRIMIDA:-true}
+      rota:=${ROTA:-} pasta_mapa:=/data
 
   planeador:
     <<: *ros
@@ -61,13 +66,8 @@ services:
     profiles: [gravar]
     command: >
       bash -c 'exec ros2 bag record -s mcap
-      -o /data/${GRUPO:-g06}_camtras_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
-      /atlascar2/camera_tras/image_raw/compressed /atlascar2/camera_tras/camera_info
-      /tf /tf_static
-      /${GRUPO:-g06}/grelha_local /${GRUPO:-g06}/zona_proibida
-      /${GRUPO:-g06}/caminho_local /${GRUPO:-g06}/estado
-      /${GRUPO:-g06}/percecao/agentes /${GRUPO:-g06}/percecao/pavimento
-      /${GRUPO:-g06}/percecao/seguranca /${GRUPO:-g06}/reacao/acao'
+      -o /data/${GRUPO:-g06}_atlascar2_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
+      -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_points|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|g04/(classificacao|classificacao_markers|obstaculos)|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
 
   foxglove:
     <<: *ros

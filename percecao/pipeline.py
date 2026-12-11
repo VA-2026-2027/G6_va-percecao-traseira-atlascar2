@@ -17,9 +17,19 @@ distância, faixa, TTC, movimento), 'linhas' (faixa + marcações no pavimento),
 Velocidade do carro: pipe.velocidade(v_ms) com a velocidade verdadeira (CAN, odometria,
 GPS de outro grupo); enquanto não houver (ou com velocidade(None)), a estimada pela
 câmara (egomovimento.py).
+
+Parte 2 (integração com os grupos G7 e G04):
+  pipe.navegacao(pose=(lat, lon, rumo ENU), direcao=ângulo das rodas, marcha_atras=bool,
+                 pisca='esquerda'|'direita'|None)        <- GNSS/INS e CAN do G7
+  pipe.lidar(t, objetos=[...], nuvem=xyz)                <- objetos e obstáculos do G04
+e o res ganha 'lidar' (fusão objeto a objeto, fusao_lidar.py), 'nav' (percurso para o
+minimapa, localizacao.py), 'estac' (assistente de estacionamento em marcha-atrás,
+estacionamento.py) e 'manobras' (candidatas de mudança de faixa em Frenet, manobras.py).
 """
 import os
 from dataclasses import dataclass, field
+
+import numpy as np
 
 
 @dataclass
@@ -46,6 +56,14 @@ class Config:
     limiar_risco: float = 1.0        # TTC (s): perigo se TTC <= isto
     seguranca: bool = True
     seguranca_params: dict = field(default_factory=dict)
+    # parte 2
+    camara_xy: tuple = (-0.50, 0.0)  # m: posição da câmara no base_link (CAM_X, CAM_Y)
+    lidar_params: dict = field(default_factory=dict)
+    estacionamento: bool = True      # assistente de estacionamento em marcha-atrás
+    estacionamento_params: dict = field(default_factory=dict)
+    manobras: bool = True            # candidatas de mudança de faixa (Frenet)
+    manobras_params: dict = field(default_factory=dict)
+    rota: str = ""                   # CSV lat,lon (va_g07.rota): a estrada das manobras
     dispositivo: str = None          # None = automático (GPU se houver); "cpu", "0", ...
 
 
@@ -73,6 +91,8 @@ class Pipeline:
 
         self._t_ant = None
         self._vel_ext = None          # velocidade verdadeira do carro (m/s), se vier de fora
+        self._pose = self._direcao = self._marcha_atras = self._pisca = None
+        self._rota = _ler_rota(cfg.rota, log) if cfg.rota else None
         v_fixa = (cfg.seguranca_params or {}).get("vel_ego_kmh")
         if v_fixa is not None:        # velocidade dada à mão (--vel-kmh, app): conta como externa
             self._vel_ext = float(v_fixa) / 3.6
@@ -93,6 +113,17 @@ class Pipeline:
         self.seguranca = AnaliseSeguranca(dict(cfg.seguranca_params, ttc_risco=cfg.limiar_risco),
                                           cfg.linhas_params) if cfg.seguranca else None
         self.ego = EgoMovimento(cfg.ego_params) if cfg.ego_visual else None
+        from .estacionamento import Estacionamento
+        from .fusao_lidar import FusaoLidar
+        from .localizacao import Trajeto
+        from .manobras import Manobras
+        self.fusao = FusaoLidar(dict(cfg.lidar_params, camara_xy=tuple(cfg.camara_xy)))
+        self.estac = Estacionamento(dict(cfg.estacionamento_params, camara_xy=tuple(cfg.camara_xy))) \
+            if cfg.estacionamento else None
+        self.manobras = Manobras(cfg.manobras_params, camara_xy=tuple(cfg.camara_xy)) \
+            if cfg.manobras else None
+        self.trajeto = Trajeto()
+        self._rota_en = None          # a rota no plano local do trajeto (depois da 1.ª pose)
         self.memoria_sinais = desenho.MemoriaSinais()
         self.estab = Estabilizador() if cfg.estabilizar else None
         pred = getattr(getattr(self.det, "model", None), "predictor", None)
@@ -105,6 +136,20 @@ class Pipeline:
         None = deixou de haver (volta a estimada pela câmara). Quem chama é que decide
         quando a velocidade está velha demais (o nó ROS usa um tempo limite)."""
         self._vel_ext = None if v_ms is None else float(v_ms)
+
+    def navegacao(self, pose=None, direcao=None, marcha_atras=None, pisca=None):
+        """Do G7 (e do carro): pose = (lat, lon, rumo ENU em rad ou None) do base_link;
+        direcao = ângulo das rodas da frente (rad, + = esquerda); marcha_atras = bool do
+        carro; pisca = 'esquerda'/'direita' (a manobra pedida). None = não há."""
+        self._pose, self._direcao, self._marcha_atras, self._pisca = pose, direcao, marcha_atras, pisca
+
+    def lidar(self, t, objetos=None, nuvem=None):
+        """Do G04: objetos (fusao_lidar.ler_objetos_g04) e/ou nuvem de obstáculos (N, 3)
+        no base_footprint, medidos no instante t."""
+        if objetos is not None:
+            self.fusao.objetos(t, objetos)
+        if nuvem is not None:
+            self.fusao.nuvem(t, nuvem)
 
     def processar(self, frame, t):
         from . import sinais as msinais
@@ -129,11 +174,16 @@ class Pipeline:
 
         agentes = res["veic"]["bb"] + res["duas_rodas"]["bb"] + res["peoes"]["bb"]
         res["ego"] = self._velocidade_carro(frame, t, res, agentes)
+        from .linhas import PARAMS as LP, geometria_da_imagem
+        geo = geometria_da_imagem(frame.shape[1], frame.shape[0], res.get("linhas"),
+                                  dict(LP, **(cfg.linhas_params or {})))
+        self.fusao.associar(res, geo, t, res["ego"]["v"])     # LiDAR do G04, se houver
         if self.aprox is not None:
             for g in ("veic", "duas_rodas"):
                 res[g]["ttc"] = self.aprox.atualizar(res[g], t, g, frame.shape)
         if self.seguranca is not None:     # cruza o TTC da caixa com a distância e a velocidade
             self.seguranca.analisar(frame.shape, res, t)
+            self._parte2(res, frame.shape, t, geo)
         ttcs = [v for g in ("veic", "duas_rodas") for v in (res[g].get("ttc") or [])]
         res["ttc_min"] = min((v for v in ttcs if v is not None), default=float("inf"))
         res["sinais_vistos"] = self.memoria_sinais.atualizar(frame, res["sinais"], t)
@@ -141,6 +191,75 @@ class Pipeline:
             res["estab"] = self.estab.atualizar(res)
         res["t"] = t
         return res
+
+    def _parte2(self, res, forma, t, geo):
+        """Percurso (minimapa), estacionamento em marcha-atrás e manobras de mudança de faixa."""
+        cfg = self.cfg
+        seg = res["seg"]
+        v = res["ego"]["v"]
+        rumo = None
+        # --- percurso (GNSS do G7) ---
+        tr = self.trajeto
+        if self._pose is not None:
+            lat, lon, rumo = self._pose
+            tr.atualizar(t, lat, lon, rumo)
+        nav = dict(camara_xy=tuple(cfg.camara_xy), atual=None)
+        if tr.atual is not None:
+            for nivel, txt in seg.get("alertas", []):
+                tr.evento(t, nivel, txt)
+            nav.update(trajeto=tr, atual=tr.atual, n=len(tr._pts), n_ev=len(tr.eventos),
+                       comprimento=tr.comprimento(), latlon=tr.latlon)
+        res["nav"] = nav
+        # --- estacionamento em marcha-atrás (câmara + nuvem de obstáculos do LiDAR) ---
+        if self.estac is not None:
+            direcao, fonte_dir = self._direcao, "can"
+            w = res["ego"].get("w")
+            if direcao is None and w is not None and v is not None and abs(v) > 0.25:
+                # sem o volante (CAN): o ângulo das rodas que explica a rotação vista pela câmara
+                # (modelo de bicicleta: w = v tan(delta) / L)
+                L = self.estac.p["entre_eixos"]
+                direcao = float(np.clip(np.arctan(L * w / v), -0.6, 0.6))
+                fonte_dir = "camara"
+            est = self.estac.atualizar(t, res, geo, forma, v=v, direcao=direcao, rumo=rumo,
+                                       marcha_atras=self._marcha_atras,
+                                       w=w if self._direcao is None else None,
+                                       lidar_xy=(res.get("lidar") or {}).get("nuvem_xy"))
+            est["fonte_direcao"] = fonte_dir if direcao is not None else None
+            res["estac"] = est
+            if est.get("ativo"):
+                # o espaço livre atrás passa a ser o do assistente (o trajeto pelo volante, com a
+                # memória do que já saiu da imagem e o LiDAR), para o painel e a reação dizerem o mesmo
+                seg["livre_atras"] = est["d_toque"] if est.get("d_toque") is not None else est.get("d_min")
+                seg["marcha_atras"] = True
+                al = [a for a in seg["alertas"] if not a[1].startswith("MARCHA-ATRAS")]
+                if est["nivel"] == "vermelho":
+                    al.insert(0, ("perigo", f"PARE: OBSTACULO A {est['d_min']:.1f} m"))
+                elif est["nivel"] == "amarelo":
+                    al.append(("atencao", f"MARCHA-ATRAS: OBSTACULO A {est['d_min']:.1f} m"))
+                seg["alertas"] = al
+        # --- manobras (candidatas em Frenet, invalidadas pelo que vem atrás) ---
+        if self.manobras is not None and not (self.estac is not None and res.get("estac", {}).get("ativo")):
+            cx, cy = cfg.camara_xy
+            alvos_l = [dict(x=o["x"], y=o["y"], vrel=o.get("vrel"), id=o["id"])
+                       for o in (res.get("lidar") or {}).get("so_lidar", []) if o["classe"] != "peao"]
+            man = self.manobras.atualizar(res, seg, v, self._rota_base_link(), lado_pedido=self._pisca,
+                                          lidar_alvos=alvos_l)
+            man["camara_xy"] = (cx, cy)
+            res["manobras"] = man
+            if man.get("ativo"):
+                seg["mudanca_linhas"] = seg.get("mudanca")
+                seg["mudanca"] = dict(man["lados"])
+
+    def _rota_base_link(self):
+        """O troço da rota (CSV do G7) à volta do carro, no base_link; None sem rota/pose."""
+        tr = self.trajeto
+        if self._rota is None or tr.atual is None or tr.atual[2] is None:
+            return None
+        if self._rota_en is None:
+            from .localizacao import para_en
+            self._rota_en = np.column_stack(para_en(self._rota[:, 0], self._rota[:, 1], *tr.origem))
+        from .manobras import troco_da_rota
+        return troco_da_rota(self._rota_en, tr.atual)
 
     def _velocidade_carro(self, frame, t, res, agentes):
         """A velocidade verdadeira, se houver; senão a estimada pela câmara. A estimativa
@@ -151,12 +270,13 @@ class Pipeline:
             lp = dict(LP, **(self.cfg.linhas_params or {}))
             g = geometria_da_imagem(frame.shape[1], frame.shape[0], res.get("linhas"), lp)
             vis = self.ego.atualizar(frame, t, g, excluir=agentes)
+        w = None if vis is None else vis.get("w")       # rotação do carro (rad/s), pela câmara
         if self._vel_ext is not None:
-            return dict(v=self._vel_ext, fonte="externa",
+            return dict(v=self._vel_ext, fonte="externa", w=w,
                         v_visual=None if vis is None else vis["v"])
         if vis is not None and vis["v"] is not None:
-            return dict(v=vis["v"], fonte="visual", v_visual=vis["v"])
-        return dict(v=None, fonte=None, v_visual=None)
+            return dict(v=vis["v"], fonte="visual", v_visual=vis["v"], w=w)
+        return dict(v=None, fonte=None, v_visual=None, w=w)
 
     def estatisticas(self, res, idx):
         """Uma linha de resumo da frame (para CSV/gráficos)."""
@@ -166,6 +286,10 @@ class Pipeline:
         lin = res.get("linhas") or {}
         ttc_min = res.get("ttc_min", float("inf"))
         ego = res.get("ego") or {}
+        nav = res.get("nav") or {}
+        est = res.get("estac") or {}
+        man = res.get("manobras") or {}
+        latlon = nav.get("latlon") or (None, None)
         return dict(frame=idx,
                     t=res.get("t", 0.0),
                     nlinhas=lin.get("n", 0),
@@ -185,7 +309,35 @@ class Pipeline:
                     mudar_esq=mud.get("esquerda", (None,))[0],
                     mudar_dir=mud.get("direita", (None,))[0],
                     livre_atras=seg.get("livre_atras"),
+                    lat=latlon[0], lon=latlon[1],
+                    n_lidar=seg.get("n_lidar", 0),
+                    estac=bool(est.get("ativo")),
+                    estac_nivel=est.get("nivel") if est.get("ativo") else None,
+                    estac_d=est.get("d_min") if est.get("ativo") else None,
+                    man_validas=(sum(c["valida"] for c in man["candidatas"])
+                                 if man.get("ativo") else None),
+                    man_invalida_por="+".join(sorted({c["motivo"].split(" ")[0] for c in man["candidatas"]
+                                                      if not c["valida"]})) if man.get("ativo") else None,
                     alertas=" | ".join(a for _, a in seg.get("alertas", [])))
+
+
+def _ler_rota(caminho, log=print):
+    """Rota do G7 (CSV com colunas lat,lon, como va_g07.rota) -> array (N, 2)."""
+    import csv
+    try:
+        with open(caminho, newline="", encoding="utf-8") as f:
+            linhas = list(csv.reader(f))
+    except OSError as e:
+        log(f"AVISO: rota {caminho} não lida ({e})")
+        return None
+    pts = []
+    for ln in linhas:
+        try:
+            pts.append((float(ln[0]), float(ln[1])))
+        except (ValueError, IndexError):
+            continue                       # cabeçalho
+    log(f"Rota: {len(pts)} pontos de {caminho}")
+    return np.array(pts) if len(pts) >= 2 else None
 
 
 def _ponteiro_lfs(caminho):

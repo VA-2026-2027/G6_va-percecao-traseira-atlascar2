@@ -1,6 +1,7 @@
 """
 conversao.py — resultado do Pipeline (dict Python) -> mensagens ROS 2 (nó 'percecao'),
-e mensagens Agentes -> marcadores 3D (nó 'visualizador').
+e mensagens Agentes -> marcadores 3D (nó 'visualizador'). Parte 2: estacionamento,
+manobras (candidatas em Frenet, trajetória escolhida) e a nuvem de obstáculos do G04.
 
 Separado dos nós para se poder testar sem a câmara. Os tipos de mensagem são
 importados aqui; os nós só chamam as funções. O inverso (mensagens -> dicionário para
@@ -8,10 +9,11 @@ o desenho) está em reconstrucao.py.
 """
 import math
 
-from geometry_msgs.msg import Point, Point32, Vector3
+from geometry_msgs.msg import Point, Point32, PoseStamped, Vector3
+from nav_msgs.msg import Path
 from std_msgs.msg import ColorRGBA
-from va_percecao_msgs.msg import (Agente, Agentes, Aviso, EstadoSeguranca, LinhaFaixa, Marcacao,
-                                  Pavimento)
+from va_percecao_msgs.msg import (Agente, Agentes, Aviso, Candidata, Estacionamento, EstadoSeguranca,
+                                  LinhaFaixa, Manobras, Marcacao, Pavimento)
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -69,6 +71,9 @@ def agentes(res, header, lado_carro):
             a.ttc = _f(_get(gr, "ttc", i), INF)
             a.vel_aproximacao = _f(_get(gr, "vrel", i))
             a.movimento = _get(gr, "mov", i, "") or ""
+            a.fonte_distancia = _get(gr, "fonte_dist", i, "") or ""
+            conf = _get(gr, "confirmado", i)
+            a.confirmado_lidar = -1 if conf is None else int(bool(conf))
             msg.agentes.append(a)
     return msg
 
@@ -142,6 +147,11 @@ def seguranca(res, header):
     msg.mudar_direita = mud.get("direita", ("livre", ""))[0]
     msg.espaco_livre_atras = _f(seg.get("livre_atras"))
     msg.marcha_atras = bool(seg.get("marcha_atras", False))
+    est = res.get("estac") or {}
+    if est.get("ativo"):              # o assistente de estacionamento mede melhor (câmara + LiDAR)
+        msg.marcha_atras = True
+        d = est.get("d_toque") if est.get("d_toque") is not None else est.get("d_min")
+        msg.espaco_livre_atras = _f(d)
     msg.ttc_marcha_atras = _f(seg.get("ttc_marcha_atras"), INF)
     msg.vel_ego = _f(seg.get("v_ego"))
     msg.fonte_velocidade = seg.get("fonte_vel") or ""
@@ -191,4 +201,86 @@ def marcadores(msg_agentes, altura_camara, frame_corpo="camera_tras_link", limia
         t.lifetime.nanosec = int(vida_s * 1e9)
         out.markers.append(t)
         k += 1
+    return out
+
+
+# --------------------------------------------------------------------------- parte 2
+SETORES = ("esquerda", "centro", "direita")
+
+
+def _pontos3(xy, z=None):
+    if xy is None:
+        return []
+    zz = [0.0] * len(xy) if z is None else [float(v) for v in z]
+    return [Point(x=float(x), y=float(y), z=zz[i]) for i, (x, y) in enumerate(xy)]
+
+
+def estacionamento(res, header):
+    """res['estac'] (percecao/estacionamento.py) -> Estacionamento (header no base_link)."""
+    est = res.get("estac") or {}
+    msg = Estacionamento(header=header)
+    msg.ativo = bool(est.get("ativo"))
+    msg.nivel = est.get("nivel") or Estacionamento.LIVRE
+    msg.distancia_minima = _f(est.get("d_min"))
+    msg.distancia_toque = _f(est.get("d_toque"))
+    msg.toque_estimado = bool(est.get("toque_estimado", False))
+    msg.periodo_bip = _f(est.get("bip"))
+    setores = est.get("setores") or {}
+    msg.distancia_setor = [_f((setores.get(s) or {}).get("d")) for s in SETORES]
+    msg.nivel_setor = [(setores.get(s) or {}).get("nivel") or "livre" for s in SETORES]
+    msg.setor_estimado = [bool((setores.get(s) or {}).get("estimado", False)) for s in SETORES]
+    msg.direcao = _f(est.get("direcao"))
+    msg.fonte_direcao = est.get("fonte_direcao") or ""
+    msg.fontes = list(est.get("fontes") or [])
+    msg.x_para_choques = _f(est.get("x_para_choques"))
+    msg.largura = _f(est.get("largura"))
+    tr = est.get("trajeto") or {}
+    msg.borda_esquerda = _pontos3(tr.get("esquerda"))
+    msg.borda_direita = _pontos3(tr.get("direita"))
+    pts = est.get("pontos")
+    if pts is not None and len(pts):
+        estim = est.get("estimados")
+        msg.obstaculos = _pontos3(pts, None if estim is None else [1.0 if e else 0.0 for e in estim])
+    return msg
+
+
+def manobras(res, header):
+    """res['manobras'] -> (Manobras, Path da escolhida). Header no base_link."""
+    man = res.get("manobras") or {}
+    msg = Manobras(header=header, escolhida=-1)
+    msg.ativo = bool(man.get("ativo"))
+    msg.fonte_estrada = man.get("fonte_estrada") or ""
+    caminho = Path(header=header)
+    esc = man.get("escolhida")
+    for i, c in enumerate(man.get("candidatas") or []):
+        msg.candidatas.append(Candidata(lado=c["lado"], duracao=float(c["T"]), valida=bool(c["valida"]),
+                                        motivo=c.get("motivo") or "", custo=_f(c.get("custo")),
+                                        pontos=_pontos3(list(zip(c["x"], c["y"])))))
+        if c is esc:
+            msg.escolhida = i
+            for x, y in zip(c["x"], c["y"]):
+                ps = PoseStamped(header=header)
+                ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+                ps.pose.orientation.w = 1.0
+                caminho.poses.append(ps)
+    return msg, caminho
+
+
+def marcadores_candidatas(msg_man):
+    """Manobras -> MarkerArray: válidas a branco, invalidadas a vermelho, a escolhida a verde."""
+    out = MarkerArray()
+    out.markers.append(Marker(header=msg_man.header, action=Marker.DELETEALL))
+    for i, c in enumerate(msg_man.candidatas if msg_man.ativo else []):
+        m = Marker(header=msg_man.header, ns="candidatas", id=i, type=Marker.LINE_STRIP,
+                   action=Marker.ADD)
+        m.pose.orientation.w = 1.0
+        m.points = list(c.pontos)
+        if i == msg_man.escolhida:
+            m.scale.x, m.color = 0.25, ColorRGBA(r=0.55, g=0.78, b=0.25, a=1.0)
+        elif c.valida:
+            m.scale.x, m.color = 0.06, ColorRGBA(r=1.0, g=1.0, b=1.0, a=0.6)
+        else:
+            m.scale.x, m.color = 0.06, ColorRGBA(r=1.0, g=0.2, b=0.2, a=0.6)
+        m.lifetime.nanosec = int(0.5e9)
+        out.markers.append(m)
     return out

@@ -21,6 +21,8 @@ float32 altura
 float32 distancia         # m
 float32 lateral           # m
 string faixa              # nossa | esquerda | direita | fora   (lado do CARRO); "" se desconhecida
+string fonte_distancia    # camara (monocular) | lidar (G04, associado a esta caixa) | ""
+int8 confirmado_lidar     # 1 = o LiDAR ve-o; 0 = no alcance do LiDAR e nao o ve; -1 = fora do alcance / sem LiDAR
 bool cortada              # a caixa sai por baixo da imagem (esta ainda mais perto)
 
 float32 ttc               # tempo ate a colisao (s); +inf se nao se aproxima

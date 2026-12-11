@@ -15,6 +15,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Aviso.msg"
   "msg/EstadoSeguranca.msg"
   "msg/Acao.msg"
+  "msg/Estacionamento.msg"
+  "msg/Candidata.msg"
+  "msg/Manobras.msg"
   DEPENDENCIES std_msgs geometry_msgs
 )
 

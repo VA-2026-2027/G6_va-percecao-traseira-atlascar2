@@ -30,6 +30,39 @@ Visualization Manager:
       Enabled: true
       Topic:
         Value: /g06/visualizacao/marcadores
+    - Class: rviz_default_plugins/RobotModel
+      Name: Carro (URDF)
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+      Alpha: 0.6
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Candidatas (Frenet)
+      Enabled: true
+      Topic:
+        Value: /g06/candidatas
+    - Class: rviz_default_plugins/Path
+      Name: Trajetoria escolhida
+      Enabled: true
+      Topic:
+        Value: /g06/trajetoria
+      Color: 0; 220; 90
+    - Class: rviz_default_plugins/MarkerArray
+      Name: LiDAR objetos (G04)
+      Enabled: true
+      Topic:
+        Value: /g04/classificacao_markers
+    - Class: rviz_default_plugins/PointCloud2
+      Name: LiDAR obstaculos (G04)
+      Enabled: true
+      Topic:
+        Value: /g04/obstaculos
+        Reliability Policy: Best Effort
+      Size (m): 0.05
+      Style: Points
+      Color Transformer: FlatColor
+      Color: 255; 140; 0
     - Class: rviz_default_plugins/Image
       Name: Imagem anotada
       Enabled: true

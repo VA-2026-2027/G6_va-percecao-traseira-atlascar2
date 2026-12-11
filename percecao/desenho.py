@@ -80,16 +80,27 @@ def desenhar(frame, res, ttc_risco=1.0, lim_veic=0.5, vista_cima=True, estaciona
     seg = res.get("seg") or {}
     lin = res.get("linhas")
 
+    from . import desenho_nav
+    est = res.get("estac") or {}
+    nav = res.get("nav") or {}
     _faixa_do_carro(out, lin, seg, e, f)
     _linhas(out, lin, e)
     _marcacoes(out, (lin or {}).get("marcacoes", []), e)
-    if estacionamento and seg.get("chave"):
+    if est.get("ativo") and seg.get("chave"):          # marcha-atrás: guias pelo volante
+        from .linhas import geometria
+        desenho_nav.guias_dinamicas(out, est, geometria(tuple(seg["chave"]))[0], f,
+                                    nav.get("camara_xy", (-0.5, 0.0)))
+    elif estacionamento and seg.get("chave"):
         _guias_estacionamento(out, seg, e, f)
     _objetos(out, res, seg, ttc_risco, e)
     _painel(out, res, seg, ttc_risco, e)
     _avisos(out, seg.get("alertas", []), e)
-    if vista_cima and lin and lin.get("chave"):
+    if est.get("ativo"):
+        desenho_nav.estacionamento(out, est, e)
+    elif vista_cima and lin and lin.get("chave"):
         _radar(out, res, seg, lin, e)
+    if nav.get("atual") is not None:
+        desenho_nav.minimapa(out, nav, e)
     _tira_sinais(out, res.get("sinais_vistos", []), e)
     return out
 
@@ -453,6 +464,9 @@ def _objetos(img, res, seg, ttc_risco, e):
     fs = 0.42 * e
     H = img.shape[0]
     seguidor = seg.get("seguidor") or {}
+    # a estacionar, a distância e o TTC de cada objeto (ao pé da caixa, a andar) não são o que
+    # importa e contradiziam o cartão: a folga ao carro é a do assistente (cartão e guias)
+    estac = bool((res.get("estac") or {}).get("ativo"))
     # do mais PERTO (base da caixa mais abaixo) para o mais longe: os rótulos dos mais
     # perto têm prioridade; os de longe que chocariam com eles não se escrevem
     itens = []
@@ -475,12 +489,12 @@ def _objetos(img, res, seg, ttc_risco, e):
             oid = _get(gr, "id", i, -1)
         if oid is not None and oid >= 0 and grupo != "sinais":
             partes[0] += f" {oid}"
-        d = _get(gr, "dist", i)
+        d = None if estac else _get(gr, "dist", i)
         if d is not None and np.isfinite(d):
             # ao longe a distância monocular é grosseira: de 5 em 5 m (não "salta")
             d = round(d / 5.0) * 5 if d >= 30 else round(d)
             partes.append(("<" if _get(gr, "cortada", i, False) else "") + f"{d:.0f} m")
-        ttc = _get(gr, "ttc", i)
+        ttc = None if estac else _get(gr, "ttc", i)
         risco = ttc is not None and np.isfinite(ttc) and ttc <= ttc_risco
         if ttc is not None and np.isfinite(ttc) and ttc <= TTC_MOSTRAR:
             partes.append(f"TTC {ttc:.1f}s")       # só os que se aproximam a sério
@@ -694,7 +708,7 @@ def _painel(img, res, seg, ttc_risco, e):
 
         # --- mudança de faixa ---
         mud = seg.get("mudanca", {})
-        if mud:
+        if mud and not seg.get("marcha_atras"):     # em marcha-atrás não há faixa a mudar
             d.text((x, y + alt_p / 2), "Mudar faixa", font=f_lab, fill=P_TEXTO2, anchor="lm")
             xx = x + int(78 * k)
             for lado, seta in (("esquerda", "← Esq"), ("direita", "Dir →")):
@@ -780,6 +794,8 @@ def _radar(img, res, seg, lin, e):
         return
     H, W = img.shape[:2]
     k = max(e, 0.72)
+    man = res.get("manobras") or {}
+    frente = 15.0 if man.get("ativo") else 0.0          # m à frente (trajetórias candidatas)
     pw, ph = int(230 * k), int(300 * k)
     pad = int(12 * k)
     topo = int(30 * k)                                  # espaço do título
@@ -788,6 +804,8 @@ def _radar(img, res, seg, lin, e):
     ay0, ay1 = topo, ph - int(34 * k)                   # zona do desenho (ay1 = traseira do carro)
     sx = (ax1 - ax0) / (2 * lado)
     sy = (ay1 - ay0) / alc
+    if frente:
+        ph += int(frente * sy)
 
     def P(x, y):                                        # (m atrás, m à esq. da imagem) -> px
         return ax0 + (lado - y) * sx, ay1 - x * sy
@@ -864,6 +882,20 @@ def _radar(img, res, seg, lin, e):
             secundario = grupo == "veic" and _get(gr, "faixa", i) == "fora"
             d.rounded_rectangle([x0_, y0_, x1_, y1_], radius=max(2, int(3 * k)),
                                 fill=cor + ((110,) if secundario else (235,)))
+    # objetos que só o LiDAR vê (contorno branco, com as dimensões medidas)
+    for o in (res.get("lidar") or {}).get("so_lidar", []):
+        X, Y = o.get("X"), o.get("Y")
+        if X is None or X > alc or abs(Y) > lado + 1:
+            continue
+        comp, larg = (0.6, 0.6) if o.get("classe") == "peao" else (max(o["dimensoes"][:2]), min(o["dimensoes"][:2]))
+        x0_, y0_ = P(X + comp, Y + larg / 2)
+        x1_, y1_ = P(X, Y - larg / 2)
+        cor = P_VERMELHO if np.isfinite(o.get("ttc", np.inf)) and o["ttc"] <= 1.0 else (235, 235, 235)
+        d.rounded_rectangle([x0_, y0_, x1_, y1_], radius=max(2, int(3 * k)), outline=cor + (255,),
+                            width=max(1, int(2 * k)))
+    if man.get("ativo"):
+        from .desenho_nav import candidatas_no_radar
+        candidatas_no_radar(d, man, P, k, man.get("camara_xy", (-0.5, 0.0)))
     # o nosso carro (visto de cima, traseira para cima)
     cw, cl = 1.8 * sx, 4.4 * sy
     cx, cy = (ax0 + ax1) / 2, ay1

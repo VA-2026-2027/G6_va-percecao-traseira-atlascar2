@@ -88,48 +88,126 @@ def _tempos_do_mcap(mcap_path, topico):
         return np.array([m.log_time / 1e9 for _, c, m in make_reader(f).iter_messages(topics=[topico])])
 
 
-# velocidade do carro num bag: std_msgs/Float32 (m/s) num tópico "velocidade"/"speed",
-# nav_msgs/Odometry ou geometry_msgs/TwistStamped (linear.x)
-def _velocidade_do_mcap(mcap_path):
-    """(t, v) da velocidade do carro gravada no bag, ou None se não houver."""
+# Navegação gravada no bag (grupo G7 e afins), por ordem de preferência:
+#   velocidade: /localizacao/eskf3d/odom (ESKF do G7, Odometry: twist no corpo, com sinal)
+#               > /novatel/oem7/inspva (velocidades N/E projetadas no rumo: com sinal)
+#               > std_msgs/Float32 num tópico "velocidade"/"speed" > outro Odometry/TwistStamped
+#   pose:       /localizacao/eskf3d/odom + /localizacao/eskf3d (lat/lon do base_link)
+#               > /novatel/oem7/inspva (lat/lon do base_link: a origem do SETINSOFFSET)
+#   direção:    /can/steering_angle (ackermann_msgs/AckermannDriveStamped, rad, + = esquerda)
+# O /novatel/oem7/odom do driver não serve: a velocidade vem a zero.
+PERIODO_NAV = 0.1     # s: chega para a perceção (a 15 fps) e poupa memória (o INS dá 50 Hz)
+
+
+def _decimar(ts, periodo=PERIODO_NAV):
+    ultimo, manter = -1e18, []
+    for i, t in enumerate(ts):
+        if t - ultimo >= periodo:
+            manter.append(i)
+            ultimo = t
+    return manter
+
+
+def _navegacao_do_mcap(mcap_path):
+    """dict com 'velocidade' (t, v), 'pose' (t, lat, lon, rumo ENU) e 'direcao' (t, rad),
+    cada um um array ou None, do que o bag tiver."""
+    import math
+
     from mcap.reader import make_reader
     from mcap_ros2.decoder import DecoderFactory
+
+    from .localizacao import rumo_de_azimute, velocidade_longitudinal, yaw_de_quaternion
     with open(mcap_path, "rb") as f:
         r = make_reader(f, decoder_factories=[DecoderFactory()])
         s = r.get_summary()
         sch = {sid: x.name for sid, x in s.schemas.items()}
-        topico = None
-        for c in s.channels.values():
-            nome = sch.get(c.schema_id, "")
-            if (nome == "std_msgs/msg/Float32" and any(k in c.topic.lower() for k in ("veloc", "speed"))) \
-                    or nome in ("nav_msgs/msg/Odometry", "geometry_msgs/msg/TwistStamped"):
-                topico = c.topic
-                break
-        if topico is None:
-            return None
-        ts, vs = [], []
-        for _, c, m, d in r.iter_decoded_messages(topics=[topico]):
-            if hasattr(d, "data"):
-                v = d.data
-            elif hasattr(d, "twist") and hasattr(d.twist, "twist"):
-                v = d.twist.twist.linear.x
-            else:
-                v = d.twist.linear.x
-            ts.append(m.log_time / 1e9)
-            vs.append(float(v))
-    print(f"[fontes] velocidade do carro no bag: {topico} ({len(ts)} medidas)")
-    return np.column_stack([ts, vs]) if ts else None
+        n_msgs = s.statistics.channel_message_counts if s.statistics else {}
+        canais = {c.topic: sch.get(c.schema_id, "") for cid, c in s.channels.items()
+                  if n_msgs.get(cid, 1) > 0}
+        tem = canais.__contains__
+        vel, pose, dirc = [], [], []
+        fix_eskf = []
+        topicos = [t for t in ("/localizacao/eskf3d/odom", "/localizacao/eskf3d",
+                               "/novatel/oem7/inspva", "/can/steering_angle") if tem(t)]
+        float_vel = next((t for t, n in canais.items() if n == "std_msgs/msg/Float32"
+                          and any(k in t.lower() for k in ("veloc", "speed"))), None)
+        if float_vel and not (tem("/localizacao/eskf3d/odom") or tem("/novatel/oem7/inspva")):
+            topicos.append(float_vel)
+        if not topicos:
+            outro = next((t for t, n in canais.items() if n in ("nav_msgs/msg/Odometry",
+                         "geometry_msgs/msg/TwistStamped") and "novatel" not in t), None)
+            if outro is None:
+                return {}
+            topicos = [outro]
+        usa_eskf = tem("/localizacao/eskf3d/odom")
+        for _, c, m, d in r.iter_decoded_messages(topics=topicos):
+            t, tp = m.log_time / 1e9, c.topic
+            if tp == "/can/steering_angle":
+                dirc.append((t, float(d.drive.steering_angle)))
+            elif tp == "/localizacao/eskf3d":
+                fix_eskf.append((t, float(d.latitude), float(d.longitude)))
+            elif tp == "/novatel/oem7/inspva":
+                if d.status.status not in (3, 6, 7) or (abs(d.latitude) < 1e-6 and abs(d.longitude) < 1e-6):
+                    continue
+                rumo = rumo_de_azimute(float(d.azimuth))
+                if not usa_eskf:
+                    vel.append((t, velocidade_longitudinal(d.north_velocity, d.east_velocity, rumo)))
+                    pose.append((t, float(d.latitude), float(d.longitude), rumo))
+            elif hasattr(d, "twist") and hasattr(d.twist, "twist"):           # Odometry
+                q = d.pose.pose.orientation
+                vel.append((t, float(d.twist.twist.linear.x)))
+                pose.append((t, math.nan, math.nan, yaw_de_quaternion(q.x, q.y, q.z, q.w)))
+            elif hasattr(d, "twist"):                                         # TwistStamped
+                vel.append((t, float(d.twist.linear.x)))
+            elif hasattr(d, "data"):                                          # Float32
+                vel.append((t, float(d.data)))
+    if usa_eskf and fix_eskf and pose:
+        # o Odometry do ESKF tem o rumo; o NavSatFix do ESKF, a lat/lon (os mesmos instantes)
+        tf_, la, lo = (np.array(v) for v in zip(*fix_eskf))
+        pt = np.array([p[0] for p in pose])
+        j = np.clip(np.searchsorted(tf_, pt), 0, len(tf_) - 1)
+        pose = [(p[0], float(la[k]), float(lo[k]), p[3]) for p, k in zip(pose, j)
+                if abs(tf_[k] - p[0]) < 0.2]
+    elif fix_eskf:
+        # só o NavSatFix do ESKF (sem o Odometry): a posição do ESKF, que continua sem GNSS
+        # (parques subterrâneos), com o rumo do INSPVA mais próximo, se houver (senão, o
+        # percurso estima-o pelo movimento)
+        tf_ = np.array([f[0] for f in fix_eskf])
+        rumo = np.full(len(tf_), math.nan)
+        if pose:
+            pt = np.array([p[0] for p in pose])
+            k = np.clip(np.searchsorted(pt, tf_), 0, len(pt) - 1)
+            perto = np.abs(pt[k] - tf_) < 0.2
+            rumo[perto] = [pose[i][3] for i in k[perto]]
+        pose = [(f[0], f[1], f[2], float(r)) for f, r in zip(fix_eskf, rumo)]
+    pose = [p for p in pose if math.isfinite(p[1])]
+    out = {}
+    for nome, lst in (("velocidade", vel), ("pose", pose), ("direcao", dirc)):
+        if lst:
+            lst.sort(key=lambda a: a[0])
+            arr = np.array(lst, dtype=float)
+            out[nome] = arr[_decimar(arr[:, 0])]
+    if out:
+        print("[fontes] navegação no bag: " + ", ".join(f"{k} ({len(v)})" for k, v in out.items())
+              + f" de {', '.join(topicos)}")
+    return out
+
+
+NAV_FICHEIROS = ("velocidade", "pose", "direcao")
 
 
 def _extras_do_mcap(mcap_path, avi):
-    """Ficheiros ao lado da cache .avi: instantes das imagens e velocidade do carro."""
+    """Ficheiros ao lado da cache .avi: instantes das imagens e a navegação (velocidade,
+    pose e direção do carro), se o bag a tiver."""
     topico = _topico_imagem(mcap_path)
     np.save(avi + ".tempos.npy", _tempos_do_mcap(mcap_path, topico))
-    vel = _velocidade_do_mcap(mcap_path)
-    if vel is not None:
-        np.save(avi + ".velocidade.npy", vel)
-    elif os.path.isfile(avi + ".velocidade.npy"):
-        os.remove(avi + ".velocidade.npy")
+    nav = _navegacao_do_mcap(mcap_path)
+    for nome in NAV_FICHEIROS:
+        fich = f"{avi}.{nome}.npy"
+        if nome in nav:
+            np.save(fich, nav[nome])
+        elif os.path.isfile(fich):
+            os.remove(fich)
 
 
 def _frames_do_mcap(mcap_path, topico):
@@ -222,6 +300,8 @@ class Fonte:
         self._ficheiros = None
         self.tempos = None         # instante (s) de cada imagem, se a fonte o tiver (bag)
         self.velocidade = None     # [(t, v m/s)] da velocidade do carro, se o bag a tiver
+        self.pose = None           # [(t, lat, lon, rumo ENU)] do carro (GNSS/INS do G7)
+        self.direcao = None        # [(t, ângulo das rodas rad)] (CAN do G7)
 
         ext = os.path.splitext(str(caminho))[1].lower()
         mcap = encontrar_mcap(caminho) if os.path.isdir(caminho) or ext == ".mcap" else None
@@ -240,8 +320,9 @@ class Fonte:
                     os.path.getmtime(avi_cache + ".tempos.npy") < os.path.getmtime(mcap):
                 _extras_do_mcap(mcap, avi_cache)
             self.tempos = np.load(avi_cache + ".tempos.npy")
-            if os.path.isfile(avi_cache + ".velocidade.npy"):
-                self.velocidade = np.load(avi_cache + ".velocidade.npy")
+            for nome in NAV_FICHEIROS:
+                if os.path.isfile(f"{avi_cache}.{nome}.npy"):
+                    setattr(self, nome, np.load(f"{avi_cache}.{nome}.npy"))
             self.caminho = avi_cache
             self._abrir_video(self.caminho)
             if fps > 0:
@@ -288,19 +369,36 @@ class Fonte:
             return float(self.tempos[k] - self.tempos[0])
         return k / (self.fps or 15.0)
 
-    def velocidade_em(self, k, tol=1.0):
-        """Velocidade do carro (m/s) gravada no bag no instante da imagem k, ou None."""
-        if self.velocidade is None or self.tempos is None or not (0 <= k < len(self.tempos)):
+    def _no_instante(self, arr, k, tol):
+        """Linha de arr (coluna 0 = tempo) no instante da imagem k: interpolada entre as duas
+        vizinhas (a última coluna, se for um ângulo, vem da mais próxima). None se não houver."""
+        if arr is None or self.tempos is None or not (0 <= k < len(self.tempos)):
             return None
         t = self.tempos[k]
-        tv, vv = self.velocidade[:, 0], self.velocidade[:, 1]
-        j = int(np.searchsorted(tv, t))
-        viz = [i for i in (j - 1, j) if 0 <= i < len(tv) and abs(tv[i] - t) <= tol]
+        ta = arr[:, 0]
+        j = int(np.searchsorted(ta, t))
+        viz = [i for i in (j - 1, j) if 0 <= i < len(ta) and abs(ta[i] - t) <= tol]
         if not viz:
             return None
-        if len(viz) == 2 and tv[viz[1]] > tv[viz[0]]:
-            return float(np.interp(t, tv[viz], vv[viz]))
-        return float(vv[viz[0]])
+        if len(viz) == 2 and ta[viz[1]] > ta[viz[0]]:
+            a = (t - ta[viz[0]]) / (ta[viz[1]] - ta[viz[0]])
+            return arr[viz[0]] * (1 - a) + arr[viz[1]] * a, arr[min(viz, key=lambda i: abs(ta[i] - t))]
+        return arr[viz[0]], arr[viz[0]]
+
+    def velocidade_em(self, k, tol=1.0):
+        """Velocidade do carro (m/s) gravada no bag no instante da imagem k, ou None."""
+        r = self._no_instante(self.velocidade, k, tol)
+        return None if r is None else float(r[0][1])
+
+    def pose_em(self, k, tol=1.0):
+        """(lat, lon, rumo ENU rad) do carro no instante da imagem k, ou None."""
+        r = self._no_instante(self.pose, k, tol)
+        return None if r is None else (float(r[0][1]), float(r[0][2]), float(r[1][3]))
+
+    def direcao_em(self, k, tol=0.5):
+        """Ângulo das rodas da frente (rad, + = esquerda) no instante da imagem k, ou None."""
+        r = self._no_instante(self.direcao, k, tol)
+        return None if r is None else float(r[0][1])
 
     def ler(self, k):
         """Frame k (0-based), acesso aleatório. Devolve BGR ou None.

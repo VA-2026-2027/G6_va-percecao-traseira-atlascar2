@@ -75,11 +75,20 @@ def processar(fonte, cfg=None, progresso=None, parar=None, gravar_video=False,
     n_total = min(fonte.n, max_frames) if max_frames and fonte.n else (max_frames or fonte.n)
     tempo = getattr(fonte, "tempo", None)
     vel_bag = getattr(fonte, "velocidade", None) is not None
+    pose_bag = getattr(fonte, "pose", None) is not None
+    dir_bag = getattr(fonte, "direcao", None) is not None
     if vel_bag:
         log("Velocidade do carro: a do bag (a estimada pela câmara fica de reserva)")
+    if pose_bag:
+        log("Posição do carro (GNSS/INS) no bag: minimapa e mapa da volta")
+    if dir_bag:
+        log("Ângulo do volante (CAN) no bag: linhas-guia de estacionamento pelo volante")
     for idx, frame in fonte.iterar():
         if vel_bag:
             pipe.velocidade(fonte.velocidade_em(idx))
+        if pose_bag or dir_bag:
+            pipe.navegacao(pose=fonte.pose_em(idx) if pose_bag else None,
+                           direcao=fonte.direcao_em(idx) if dir_bag else None)
         res = pipe.processar(frame, tempo(idx) if tempo else idx / (fonte.fps or 15.0))
         resultados.append(res)
         stats.append(pipe.estatisticas(res, idx))
@@ -105,13 +114,18 @@ def processar(fonte, cfg=None, progresso=None, parar=None, gravar_video=False,
 
 
 def exportar(resultados, stats, cfg, pasta="."):
-    """Escreve os 3 CSV na pasta dada."""
+    """Escreve os 3 CSV na pasta dada e, se houve GNSS, o mapa da volta (HTML + PNG)."""
     from . import exportar as ex
+    from . import mapa
     os.makedirs(pasta, exist_ok=True)
     ex.exportar_csv(resultados, os.path.join(pasta, "deteccoes.csv"))
     if cfg.linhas:
         ex.exportar_linhas_csv(stats, os.path.join(pasta, "linhas.csv"))     # aula 5, ex. 4a
     ex.exportar_stats_csv(stats, os.path.join(pasta, "seguranca.csv"))       # avisos por frame
+    tr = next((r["nav"]["trajeto"] for r in reversed(resultados)
+               if (r.get("nav") or {}).get("trajeto") is not None), None)
+    for fich in mapa.exportar(tr, pasta):
+        print(f"Mapa da volta: {fich}")
 
 
 def executar(fonte_path, cfg=None, mostrar=True, graficos=True, gravar_video=False,

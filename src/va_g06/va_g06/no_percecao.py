@@ -5,10 +5,19 @@ Nó 'percecao' — a perceção da câmara traseira, AO VIVO, em ROS 2.
 SUBSCREVE
   <image_topic>  (sensor_msgs/CompressedImage ou sensor_msgs/Image)
                  por omissão /atlascar2/camera_tras/image_raw/compressed (o driver usb_cam)
-  <velocidade_topic> (std_msgs/Float32, m/s, OPCIONAL; negativa = marcha-atrás) velocidade
-                 do carro -> regra dos 2 segundos, objetos parados/em movimento, TTC em
-                 marcha-atrás. Sem ela (ou parada há mais de velocidade_timeout_s), usa-se
-                 a velocidade estimada pela própria câmara (percecao/egomovimento.py).
+  Parte 2 (todos OPCIONAIS: sem eles, ou parados há mais de nav_timeout_s, usa-se o que a
+  própria câmara estima; "" no parâmetro desliga a subscrição):
+  <odom_topic>   nav_msgs/Odometry   /localizacao/eskf3d/odom (G7, ESKF 3D): velocidade do
+                 carro (twist.linear.x, <0 = marcha-atrás) e rumo -> regra dos 2 s, objetos
+                 parados/em movimento, TTC, estacionamento e manobras
+  <gnss_topic>   sensor_msgs/NavSatFix /localizacao/eskf3d (G7): posição -> percurso e rota
+  <direcao_topic> ackermann_msgs/AckermannDriveStamped /can/steering_angle (G7, CAN): ângulo
+                 das rodas -> as guias de estacionamento curvam com o volante
+  <velocidade_topic> std_msgs/Float32 (m/s): velocidade vinda de outro sensor qualquer
+  <marcha_atras_topic> std_msgs/Bool, <pisca_topic> std_msgs/String (esquerda|direita|"")
+  <lidar_objetos_topic> std_msgs/String /g04/classificacao (G04, JSON): peões e veículos do
+                 LiDAR -> distância e TTC medidos, objetos que a câmara não vê
+  <lidar_nuvem_topic> sensor_msgs/PointCloud2 /g04/obstaculos (G04): obstáculos -> estacionamento
 
 PUBLICA (no namespace do grupo, por omissão /g06/...)
   grelha_local         nav_msgs/OccupancyGrid           grelha de ocupação no base_link
@@ -20,7 +29,12 @@ PUBLICA (no namespace do grupo, por omissão /g06/...)
                                                        linhas de paragem
   seguranca            va_percecao_msgs/EstadoSeguranca distância ao veículo de trás, mudança
                                                        de faixa, espaço livre, avisos
+  estacionamento       va_percecao_msgs/Estacionamento  marcha-atrás: setores, distância ao toque,
+                                                       bip, trajeto previsto pelo volante
+  manobras             va_percecao_msgs/Manobras        candidatas de mudança de faixa (Frenet)
   (todos estes, exceto a grelha, em percecao/...)
+  trajetoria           nav_msgs/Path                    a candidata escolhida (base_link)
+  candidatas           visualization_msgs/MarkerArray   as candidatas (só se alguém subscrever)
 
 Só PROCESSA e publica dados: a representação visual (imagem anotada, marcadores 3D) é
 do nó 'visualizador', que subscreve estes tópicos.
@@ -42,10 +56,12 @@ import rclpy
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CompressedImage, Image
-from std_msgs.msg import Float32, Header
-from va_percecao_msgs.msg import Agentes, EstadoSeguranca, Pavimento
+from nav_msgs.msg import Odometry, Path
+from sensor_msgs.msg import CompressedImage, Image, NavSatFix, PointCloud2
+from std_msgs.msg import Bool, Float32, Header, String
+from va_percecao_msgs.msg import Agentes, Estacionamento, EstadoSeguranca, Manobras, Pavimento
 from vision_msgs.msg import Detection2DArray
+from visualization_msgs.msg import MarkerArray
 
 
 def _importar_percecao(pasta):
@@ -68,6 +84,23 @@ class NoPercecao(Node):
         P("velocidade_topic", "/atlascar2/velocidade")
         P("velocidade_timeout_s", 1.0)        # sem mensagens há mais do que isto -> câmara
         P("velocidade_visual", True)          # estimar a velocidade pela câmara (reserva)
+        # --- parte 2: G7 (localização), G04 (LiDAR) e o carro ---
+        P("odom_topic", "/localizacao/eskf3d/odom")
+        P("gnss_topic", "/localizacao/eskf3d")
+        P("direcao_topic", "/can/steering_angle")
+        P("marcha_atras_topic", "/atlascar2/marcha_atras")
+        P("pisca_topic", "/atlascar2/pisca")
+        P("lidar_objetos_topic", "/g04/classificacao")
+        P("lidar_nuvem_topic", "/g04/obstaculos")
+        P("nav_timeout_s", 1.0)               # pose, volante, marcha-atrás e pisca
+        P("lidar_z", [0.15, 2.2])             # m acima do chão: pontos da nuvem que contam
+        P("lidar_max_pontos", 3000)
+        P("estacionamento", True)
+        P("estacionamento_params", "{}")      # JSON, ex. '{"x_para_choques": -1.70}'
+        P("manobras", True)
+        P("manobras_params", "{}")
+        P("lidar_params", "{}")
+        P("rota", "")                         # CSV lat,lon da rota global (G7); "" = sem rota
         P("pasta_projeto", os.environ.get("VA_PROJETO", "/ws/projeto"))
         P("modelo", "modelos/yolo11m.pt")     # sem GPU: modelos/yolo11n.pt + imgsz 640
         P("imgsz", 1280)
@@ -139,7 +172,12 @@ class NoPercecao(Node):
             sinais_det=no_projeto(g("sinais_det")), sinais_cls=no_projeto(g("sinais_cls")),
             sinais_pt=no_projeto(g("sinais_pt")),
             limiar_risco=self.limiar, seguranca_params=seg_params,
-            ego_visual=bool(g("velocidade_visual"))),
+            ego_visual=bool(g("velocidade_visual")),
+            camara_xy=tuple(self.pose_omissao[:2]),
+            estacionamento=bool(g("estacionamento")),
+            estacionamento_params=json.loads(g("estacionamento_params")),
+            manobras=bool(g("manobras")), manobras_params=json.loads(g("manobras_params")),
+            lidar_params=json.loads(g("lidar_params")), rota=no_projeto(g("rota"))),
             log=lambda m: self.get_logger().info(m))
         self.lado_carro = (self.pipe.seguranca.lado_carro if self.pipe.seguranca else
                            (lambda l: {"img_esq": "direita", "img_dir": "esquerda"}[l]))
@@ -151,15 +189,46 @@ class NoPercecao(Node):
         self.pub_pav = self.create_publisher(Pavimento, "percecao/pavimento", q)
         self.pub_seg = self.create_publisher(EstadoSeguranca, "percecao/seguranca", q)
         self.pub_grelha = self.create_publisher(OccupancyGrid, "grelha_local", q)
+        self.pub_estac = self.create_publisher(Estacionamento, "percecao/estacionamento", q)
+        self.pub_man = self.create_publisher(Manobras, "percecao/manobras", q)
+        self.pub_traj = self.create_publisher(Path, "trajetoria", q)
+        self.pub_cand = self.create_publisher(MarkerArray, "candidatas", q)
 
         # ---- subscrições ----
         tipo = CompressedImage if g("comprimida") else Image
         self.create_subscription(tipo, g("image_topic"), self._on_imagem, qos_profile_sensor_data)
-        if g("velocidade_topic"):
-            self.create_subscription(Float32, g("velocidade_topic"), self._on_velocidade, 10)
-
-        self._vel = None                      # (m/s, instante de chegada)
+        # o mais recente de cada entrada externa: (valor, instante de chegada)
+        self._ext = {}
         self.vel_timeout = float(g("velocidade_timeout_s"))
+        self.nav_timeout = float(g("nav_timeout_s"))
+        self.lidar_z = tuple(float(v) for v in g("lidar_z"))
+        self.lidar_max = int(g("lidar_max_pontos"))
+        guardar = lambda chave, f: (lambda m: self._ext.__setitem__(chave, (f(m), time.monotonic())))
+        entradas = (
+            ("velocidade_topic", Float32, guardar("vel", lambda m: float(m.data))),
+            ("odom_topic", Odometry, guardar("odom", self._de_odometria)),
+            ("gnss_topic", NavSatFix, guardar("gnss", self._de_navsatfix)),
+            ("direcao_topic", None, None),          # tipo do CAN do G7: importado só se pedido
+            ("marcha_atras_topic", Bool, guardar("marcha", lambda m: bool(m.data))),
+            ("pisca_topic", String, guardar("pisca", lambda m: m.data.strip().lower() or None)),
+            ("lidar_objetos_topic", String, self._on_lidar_objetos),
+            ("lidar_nuvem_topic", PointCloud2, self._on_lidar_nuvem),
+        )
+        for par, tipo_msg, cb in entradas:
+            topico = g(par)
+            if not topico:
+                continue
+            # "best effort" aceita os dois tipos de publicador (o CAN do G7 publica best effort)
+            qos = qos_profile_sensor_data if tipo_msg in (None, PointCloud2) else 10
+            if par == "direcao_topic":
+                try:
+                    from ackermann_msgs.msg import AckermannDriveStamped
+                except ImportError:
+                    self.get_logger().warn("ackermann_msgs não instalado: sem o ângulo do volante")
+                    continue
+                tipo_msg = AckermannDriveStamped
+                cb = guardar("direcao", lambda m: float(m.drive.steering_angle))
+            self.create_subscription(tipo_msg, topico, cb, qos)
 
         # ---- thread de processamento (sempre a imagem mais recente) ----
         self._ultima = None
@@ -178,8 +247,54 @@ class NoPercecao(Node):
             self._n_rec += 1
             self._cv.notify()
 
-    def _on_velocidade(self, msg):
-        self._vel = (float(msg.data), time.monotonic())
+    @staticmethod
+    def _de_odometria(m):
+        """(velocidade longitudinal com sinal, rumo ENU) do ESKF 3D do G7."""
+        q = m.pose.pose.orientation
+        rumo = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return float(m.twist.twist.linear.x), rumo
+
+    @staticmethod
+    def _de_navsatfix(m):
+        if m.status.status < 0 or not (math.isfinite(m.latitude) and math.isfinite(m.longitude)):
+            return None
+        return float(m.latitude), float(m.longitude)
+
+    def _fresco(self, chave, limite):
+        v = self._ext.get(chave)
+        return v[0] if v is not None and time.monotonic() - v[1] <= limite else None
+
+    def _on_lidar_objetos(self, msg):
+        from percecao.fusao_lidar import ler_objetos_g04
+        try:
+            info = json.loads(msg.data)
+        except ValueError:
+            return
+        st = info.get("stamp") or {}
+        t = st.get("sec", 0) + st.get("nanosec", 0) * 1e-9
+        self.pipe.lidar(t or self.get_clock().now().nanoseconds * 1e-9, objetos=ler_objetos_g04(info))
+
+    def _on_lidar_nuvem(self, msg):
+        from sensor_msgs_py import point_cloud2
+        xyz = point_cloud2.read_points_numpy(msg, field_names=("x", "y", "z"), skip_nans=True)
+        z0, z1 = self.lidar_z
+        xyz = xyz[(xyz[:, 2] >= z0) & (xyz[:, 2] <= z1)]
+        if len(xyz) > self.lidar_max:
+            xyz = xyz[np.random.default_rng(0).choice(len(xyz), self.lidar_max, replace=False)]
+        st = msg.header.stamp
+        self.pipe.lidar(st.sec + st.nanosec * 1e-9, nuvem=xyz)
+
+    def _entradas_externas(self):
+        """Passa ao Pipeline o que chegou dos outros grupos (só o que ainda é recente)."""
+        odom = self._fresco("odom", self.vel_timeout)
+        v = odom[0] if odom is not None else self._fresco("vel", self.vel_timeout)
+        self.pipe.velocidade(v)
+        gnss = self._fresco("gnss", self.nav_timeout)
+        rumo = odom[1] if odom is not None else None
+        self.pipe.navegacao(pose=None if gnss is None else (gnss[0], gnss[1], rumo),
+                            direcao=self._fresco("direcao", self.nav_timeout),
+                            marcha_atras=self._fresco("marcha", 2.0 * self.nav_timeout),
+                            pisca=self._fresco("pisca", 2.0 * self.nav_timeout))
 
     def _descodificar(self, msg):
         import cv2
@@ -218,15 +333,22 @@ class NoPercecao(Node):
         st = msg.header.stamp
         t = st.sec + st.nanosec * 1e-9 or self.get_clock().now().nanoseconds * 1e-9
         # a velocidade verdadeira só vale enquanto chegar; depois, a estimada pela câmara
-        v = self._vel
-        fresca = v is not None and time.monotonic() - v[1] <= self.vel_timeout
-        self.pipe.velocidade(v[0] if fresca else None)
+        self._entradas_externas()
         res = self.pipe.processar(frame, t)
         h = msg.header
         if not h.frame_id:
             h.frame_id = self.frame_imagem
 
         C = self.conv
+        # parte 2 primeiro: o visualizador junta-as às outras pelo carimbo de tempo
+        h_base = Header(stamp=h.stamp, frame_id=self.frame_grelha)
+        self.pub_estac.publish(C.estacionamento(res, h_base))
+        man, caminho = C.manobras(res, h_base)
+        self.pub_man.publish(man)
+        if man.ativo:
+            self.pub_traj.publish(caminho)
+        if self.pub_cand.get_subscription_count():
+            self.pub_cand.publish(C.marcadores_candidatas(man))
         ag = C.agentes(res, h, self.lado_carro)
         self.pub_agentes.publish(ag)
         self.pub_det.publish(C.deteccoes(ag))

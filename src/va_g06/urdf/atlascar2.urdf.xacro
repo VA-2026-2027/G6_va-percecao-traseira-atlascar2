@@ -1,0 +1,98 @@
+<?xml version="1.0"?>
+<!--
+  URDF COMUM do ATLASCAR2 no projeto conjunto G6 + G7 + G04 (parte 2): um só robot_state_publisher
+  publica as TF estáticas de todos os sensores, a partir do mesmo base_link.
+
+  base_link        (raiz) centro do retângulo das 4 rodas, 0,305 m acima do chão (10 cm acima da
+                   altura dos eixos: a origem do SETINSOFFSET da NovAtel; dissertação de P. Bouça
+                   Nova, 2018, usada pelo G7). x para a frente, y para a esquerda, z para cima.
+  base_footprint   chão, por baixo do base_link (o referencial dos objetos do G04)
+  rear_axle        eixo de trás (G04)
+  velodyne         LiDAR VLP-16 traseiro (pose calibrada pelo G04)
+  imu_link, gps    IMU e antena do SPAN-IGM (G7; mesmas TF do compose do G7)
+  camera_tras_*    câmara traseira Orbbec Astra Pro (G6; pose do .env: CAM_X ... CAM_YAW, com
+                   CAM_Z = altura ao CHÃO, por isso pendurada no base_footprint)
+
+  A TF dinâmica map -> base_link vem do ESKF 3D do G7 (va_g07 eskf3d_no, publicar_tf: true).
+  Malhas: as do G04 (src/va_g06/urdf/meshes; o modelo do carro vem pelo Git LFS).
+-->
+<robot name="atlascar2" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="cam_x" default="-0.50"/>
+  <xacro:arg name="cam_y" default="0.0"/>
+  <xacro:arg name="cam_z" default="1.45"/>
+  <xacro:arg name="cam_roll" default="0.0"/>
+  <xacro:arg name="cam_pitch" default="0.0"/>
+  <xacro:arg name="cam_yaw" default="3.14159"/>
+  <xacro:arg name="malhas" default="package://va_g06/urdf/meshes"/>
+  <xacro:property name="malhas" value="$(arg malhas)"/>
+
+  <xacro:include filename="camera_tras.urdf.xacro"/>
+
+  <!-- raiz = base_link: o ESKF 3D do G7 publica map -> base_link (um frame só tem um pai) -->
+  <link name="base_link"/>
+  <link name="base_footprint"/>
+  <joint name="base_link_to_base_footprint" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_footprint"/>
+    <origin xyz="0 0 -0.305" rpy="0 0 0"/>
+  </joint>
+
+  <link name="rear_axle"/>
+  <joint name="base_link_to_rear_axle" type="fixed">
+    <parent link="base_link"/>
+    <child link="rear_axle"/>
+    <origin xyz="-1.2375 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- modelo visual do carro (Mitsubishi i-MiEV, malha do G04) -->
+  <link name="modelo_carro">
+    <visual>
+      <origin xyz="-0.9 -1.7375 0" rpy="0 0 0"/>
+      <geometry><mesh filename="${malhas}/mitsubishi_miev.dae"/></geometry>
+    </visual>
+  </link>
+  <joint name="base_footprint_to_modelo" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="modelo_carro"/>
+    <origin xyz="0 0 0" rpy="0 0 1.5707963267948966"/>
+  </joint>
+
+  <!-- G04: Velodyne VLP-16 -->
+  <link name="velodyne">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 1.5707963267948966"/>
+      <geometry><mesh filename="${malhas}/VLP16_base_1.dae"/></geometry>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 1.5707963267948966"/>
+      <geometry><mesh filename="${malhas}/VLP16_base_2.dae"/></geometry>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 1.5707963267948966"/>
+      <geometry><mesh filename="${malhas}/VLP16_scan.dae"/></geometry>
+    </visual>
+  </link>
+  <joint name="base_link_to_velodyne" type="fixed">
+    <parent link="base_link"/>
+    <child link="velodyne"/>
+    <origin xyz="-1.12 0.45 1.45" rpy="-0.262 -0.027 1.7951958020513104"/>
+  </joint>
+
+  <!-- G7: IMU (eixos X baixo, Y trás, Z esquerda) e antena GNSS -->
+  <link name="imu_link"/>
+  <joint name="base_link_to_imu" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="-1.30 -0.50 0.50" rpy="${-pi/2} ${pi/2} 0"/>
+  </joint>
+  <link name="gps"/>
+  <joint name="base_link_to_gps" type="fixed">
+    <parent link="base_link"/>
+    <child link="gps"/>
+    <origin xyz="-1.00 0 1.30" rpy="0 0 0"/>
+  </joint>
+
+  <!-- G6: câmara traseira -->
+  <xacro:camera_tras parent="base_footprint" x="$(arg cam_x)" y="$(arg cam_y)" z="$(arg cam_z)"
+                     roll="$(arg cam_roll)" pitch="$(arg cam_pitch)" yaw="$(arg cam_yaw)"/>
+</robot>

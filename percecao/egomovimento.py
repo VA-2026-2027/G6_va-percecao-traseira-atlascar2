@@ -17,7 +17,13 @@ seguidas, essa vista de cima desliza: o deslizamento é o deslocamento do carro.
      imagens: as duas têm de concordar, o que rejeita os picos falsos; uma correlação
      fraca não conta;
   4. v = deslizamento ao longo do eixo do carro / dt (positivo = para a frente; negativo =
-     marcha-atrás), e a mediana das medidas do último meio segundo.
+     marcha-atrás), e a mediana das medidas do último meio segundo;
+  5. ROTAÇÃO (velocidade angular w, rad/s): quando o carro curva, o chão visto atrás desliza
+     de LADO. O carro roda em torno do eixo de trás; um ponto do chão a X m da câmara anda
+     de lado dY = dθ (braço - X), com braço = distância da câmara ao eixo de trás (0,74 m no
+     ATLASCAR2). No centro da zona (6,5 m), w = deslizamento lateral / ((6,5 - braço) dt).
+     Serve ao estacionamento quando não há o ângulo do volante (CAN) nem o rumo (GNSS):
+     curva as linhas-guia (curvatura = w / v) e a memória dos obstáculos.
 
 Medido na volta 5 (11/12): com o carro parado, a resposta da correlação está quase sempre
 acima de 0,85; nos troços em que o asfalto aparece "lavado" pelo sol ou tapado pela sombra
@@ -43,6 +49,8 @@ PARAMS = dict(
     validade=1.0,          # s: sem medidas aceites há mais do que isto -> desconhecida
     dt_max=0.5,            # s: com um intervalo maior não se compara (imagem perdida)
     v_max=40.0,            # m/s
+    braco=0.74,            # m: da câmara ao eixo de trás (rotação do carro em torno dele)
+    w_max=1.0,             # rad/s
     desloc_max=0.35,       # fração da altura da vista de cima: além disto não se confia
 )
 
@@ -58,7 +66,8 @@ class EgoMovimento:
     def reiniciar(self):
         self._hist = []            # [(bev, t)] das últimas imagens
         self._aceites = []         # [(t, v)]
-        self.ultimo = dict(v=None, resp=0.0, fonte="visual")
+        self._aceites_w = []       # [(t, w)]
+        self.ultimo = dict(v=None, w=None, resp=0.0, fonte="visual")
 
     # ------------------------------------------------------------------
     def atualizar(self, frame, t, g, excluir=()):
@@ -71,10 +80,13 @@ class EgoMovimento:
         self._hist = (self._hist + [(b, t)])[-3:]
         resp = 0.0
         if len(self._hist) >= 2:
-            med, resp = self._medir(t)
+            med, resp, w = self._medir(t)
             if med is not None:
                 self._aceites.append((t, med))
+                if w is not None:
+                    self._aceites_w.append((t, w))
         self._aceites = [(ta, va) for ta, va in self._aceites if t - ta <= p["validade"]]
+        self._aceites_w = [(ta, wa) for ta, wa in self._aceites_w if t - ta <= p["validade"]]
         recentes = [va for ta, va in self._aceites if t - ta <= p["janela"]]
         if recentes:
             v = float(np.median(recentes))
@@ -82,7 +94,9 @@ class EgoMovimento:
             v = self._aceites[-1][1]
         else:
             v = None
-        self.ultimo = dict(v=v, resp=float(resp), fonte="visual")
+        ws = [wa for ta, wa in self._aceites_w if t - ta <= p["janela"]]
+        w = float(np.median(ws)) if ws else None
+        self.ultimo = dict(v=v, w=w, resp=float(resp), fonte="visual")
         return self.ultimo
 
     # ------------------------------------------------------------------
@@ -91,28 +105,35 @@ class EgoMovimento:
         b1, t1 = self._hist[-2]
         b = self._hist[-1][0]
         altura = b.shape[0]
-        (_, d1), r1 = cv2.phaseCorrelate(b1, b)
+        (c1, d1), r1 = cv2.phaseCorrelate(b1, b)
         dt1 = t - t1
         if r1 < p["resp_min"] or abs(d1) > p["desloc_max"] * altura:
-            return None, r1
+            return None, r1, None
         v1 = -d1 / p["ppm"] / dt1        # linha 0 = longe: o chão a afastar-se sobe na BEV
+        # rotação: coluna 0 = esquerda da imagem (Y = lat_max); dY = -dcol / ppm
+        braco = 0.5 * (p["d_min"] + p["d_max"]) - p["braco"]
+        w1 = (c1 / p["ppm"]) / (braco * dt1)
         if len(self._hist) == 3 and 2 * abs(d1) <= p["desloc_max"] * altura:
             b2, t2 = self._hist[0]
-            (_, d2), r2 = cv2.phaseCorrelate(b2, b)
+            (c2, d2), r2 = cv2.phaseCorrelate(b2, b)
             v2 = -d2 / p["ppm"] / (t - t2)
             if r2 < p["resp_min"] or abs(v1 - v2) > p["concordancia"]:
-                return None, r1
+                return None, r1, None
             v = 0.5 * (v1 + v2)
+            w2 = (c2 / p["ppm"]) / (braco * (t - t2))
+            w = 0.5 * (w1 + w2) if abs(w1 - w2) < 0.15 else None
         else:
             # deslocamento grande (andar depressa ou poucas imagens por segundo): confirma
             # com a estimativa anterior em vez de com a imagem de há duas
             ant = [va for ta, va in self._aceites if t - ta <= p["validade"]]
             if not ant or abs(v1 - ant[-1]) > p["concordancia"] + 4.0 * dt1:
-                return None, r1
-            v = v1
+                return None, r1, None
+            v, w = v1, w1
         if (abs(v) < 0.3 and r1 < p["resp_parado"]) or abs(v) > p["v_max"]:
-            return None, r1
-        return float(v), r1
+            return None, r1, None
+        if w is not None and abs(w) > p["w_max"]:
+            w = None
+        return float(v), r1, None if w is None else float(w)
 
     def _bev(self, frame, g, excluir):
         p = self.p

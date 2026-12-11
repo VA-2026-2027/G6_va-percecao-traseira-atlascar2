@@ -1,0 +1,228 @@
+"""
+fusao_lidar.py — junta os objetos do LiDAR traseiro (grupo G04, Velodyne VLP-16) às deteções
+da câmara, objeto a objeto.
+
+O que fica de cada sensor (estudado na volta 5 e na geometria das duas instalações):
+
+  DISTÂNCIA   até ao alcance do LiDAR (ROI do G04: 18 m atrás, ±6 m) é a do LiDAR: mede-a
+              em metros, ao centímetro. A da câmara (monocular, chão plano) erra ±10-20 %
+              e treme com a base da caixa. Mais longe, continua a da câmara (o LiDAR não vê).
+  TTC         pela variação dessa distância medida no tempo (a do LiDAR quando há). O
+              crescimento da caixa (looming, câmara) passa a só CONFIRMAR.
+  CLASSE      a da câmara (o YOLO distingue carro, mota, bicicleta, peão; o LiDAR só
+              "peão" ou "veículo" pelas dimensões).
+  LADO/FAIXA  a da câmara (as linhas pintadas só ela as vê); a posição lateral do LiDAR
+              é mais exata e substitui a da câmara quando há associação.
+  SÓ LiDAR    objetos que a câmara não deteta (de noite, à contraluz, muito perto - a
+              câmara não vê o chão a menos de ~1,5 m do para-choques): entram como
+              obstáculos, com seguimento e TTC próprios.
+  SÓ CÂMARA   dentro do alcance do LiDAR e sem confirmação: baixa a confiança (o perigo
+              precisa de 3 confirmações seguidas em vez de 2).
+
+ASSOCIAÇÃO: cada objeto do LiDAR (caixa no base_footprint) é projetado na imagem pelo modelo
+da câmara (pegada da caixa no chão -> colunas u da imagem). Custo = 1 - sobreposição
+horizontal com a caixa da câmara + diferença de distâncias / tolerância (a da câmara erra
+mais ao longe). Atribuição gulosa pelo menor custo, com limiares.
+
+SINCRONIZAÇÃO: o LiDAR roda a 10 Hz e a câmara a 15 fps. Usa-se a nuvem mais recente com
+menos de `atraso_max` s e compensa-se o movimento do carro nesse intervalo (os objetos
+parados ficam no sítio certo; para os que se mexem, o erro é a velocidade relativa x 0,1 s).
+
+Convenções: base_link/base_footprint com x para a FRENTE, y para a ESQUERDA; câmara traseira
+em camara_xy, a olhar para trás: X_câmara = cam_x - x, Y_imagem = cam_y - y.
+"""
+import math
+
+import numpy as np
+
+from .aproximacao import declive_robusto
+from .linhas import img_para_chao, veic_para_img
+
+PARAMS = dict(
+    camara_xy=(-0.50, 0.0),     # m: posição da câmara no base_link (CAM_X, CAM_Y)
+    alcance=(-18.0, 0.5, -6.0, 6.0),   # ROI do G04 no base_link: x_min, x_max, y_min, y_max
+    atraso_max=0.25,            # s: objetos do LiDAR mais velhos do que isto não se usam
+    sobrep_min=0.25,            # fração mínima de sobreposição horizontal na imagem
+    tol_dist=(2.0, 0.25),       # m: tolerância da distância = max(a, b x distância monocular)
+    custo_max=1.6,
+    # seguimento dos objetos só do LiDAR
+    gate=2.0,                   # m: associação entre nuvens seguidas
+    janela_vel=1.5, min_duracao_vel=0.4,
+    vida=0.6,                   # s sem ser visto até ser esquecido
+)
+
+
+def caixa_no_chao(obj):
+    """Os 4 cantos (x, y) da caixa do objeto do G04, no base_footprint."""
+    cx, cy = obj["centro_caixa"][:2]
+    dx, dy = obj["dimensoes"][:2]
+    c, s = math.cos(obj["yaw"]), math.sin(obj["yaw"])
+    cantos = []
+    for a, b in ((dx / 2, dy / 2), (dx / 2, -dy / 2), (-dx / 2, -dy / 2), (-dx / 2, dy / 2)):
+        cantos.append((cx + a * c - b * s, cy + a * s + b * c))
+    return np.array(cantos)
+
+
+def ler_objetos_g04(info):
+    """O JSON de /g04/classificacao (dict já lido) -> lista de objetos com a caixa."""
+    objs = []
+    for o in (info or {}).get("objetos", []):
+        try:
+            obj = dict(id=int(o.get("id", -1)), classe=str(o.get("classe", "")),
+                       centro_caixa=[float(v) for v in o["centro_caixa"]],
+                       dimensoes=[float(v) for v in o["dimensoes"]], yaw=float(o.get("yaw", 0.0)),
+                       n_pontos=int(o.get("n_pontos", 0)))
+        except (KeyError, TypeError, ValueError):
+            continue
+        obj["cantos"] = caixa_no_chao(obj)
+        objs.append(obj)
+    return objs
+
+
+class FusaoLidar:
+    def __init__(self, par=None):
+        self.p = dict(PARAMS)
+        if par:
+            self.p.update(par)
+        self.reiniciar()
+
+    def reiniciar(self):
+        self._objs, self._t_objs = [], None
+        self._nuvem, self._t_nuvem = None, None
+        self._trilhos = {}            # id -> dict(x, y, t, hist=[(t, d)], classe, dims)
+        self._prox_id = 0
+
+    # ------------------------------------------------------------------ entradas
+    def objetos(self, t, objs):
+        """Objetos do G04 (lista de ler_objetos_g04) medidos no instante t."""
+        self._objs, self._t_objs = list(objs or []), t
+
+    def nuvem(self, t, xyz):
+        """Nuvem de obstáculos do G04 (N, 3) no base_footprint, medida em t."""
+        self._nuvem, self._t_nuvem = (None if xyz is None else np.asarray(xyz, float)), t
+
+    @property
+    def ativo(self):
+        return self._t_objs is not None
+
+    # ------------------------------------------------------------------ fusão
+    def associar(self, res, g, t, v_ego=None):
+        """Antes da segurança: escreve em cada grupo da câmara 'dist_lidar', 'lat_lidar' e
+        'confirmado', e devolve res['lidar'] = dict(objetos, so_lidar, nuvem_xy, ativo)."""
+        p = self.p
+        out = dict(ativo=False, objetos=[], so_lidar=[], nuvem_xy=None)
+        for grupo in ("veic", "duas_rodas", "peoes"):
+            gr = res.get(grupo)
+            if gr:
+                n = len(gr.get("bb", []))
+                gr["dist_lidar"], gr["lat_lidar"], gr["confirmado"] = [None] * n, [None] * n, [None] * n
+        res["lidar"] = out
+        if self._t_objs is None or abs(t - self._t_objs) > p["atraso_max"]:
+            return out
+        out["ativo"] = True
+        dt = t - self._t_objs
+        desloc = 0.0 if v_ego is None else v_ego * dt     # o carro andou: os parados recuam
+        cx, cy = p["camara_xy"]
+        objs = []
+        for o in self._objs:
+            cantos = o["cantos"] - (desloc, 0.0)
+            X = cx - cantos[:, 0]                          # à frente da câmara (para trás)
+            Y = cy - cantos[:, 1]
+            near = int(np.argmin(X))
+            us = []
+            for Xi, Yi in zip(X, Y):
+                if Xi > 0.3:
+                    us.append(veic_para_img(float(Xi), float(Yi), g)[0])
+            objs.append(dict(o, X=float(X.min()), Y=float(Y.mean()), Y_perto=float(Y[near]),
+                             x=float(cantos[:, 0].max()), y=float(cantos[:, 1].mean()),
+                             u=(min(us), max(us)) if us else None))
+        out["objetos"] = objs
+        # posição monocular de cada deteção da câmara (base da caixa no chão)
+        mono = {}
+        for grupo in ("veic", "duas_rodas", "peoes"):
+            for i, bb in enumerate((res.get(grupo) or {}).get("bb", [])):
+                mono[(grupo, i)] = _monocular(bb, g)
+        # custos câmara x LiDAR
+        pares = []
+        for grupo in ("veic", "duas_rodas", "peoes"):
+            gr = res.get(grupo) or {}
+            for i, (x, y, w, h) in enumerate(gr.get("bb", [])):
+                d_mono = mono[(grupo, i)][0]
+                for j, o in enumerate(objs):
+                    if o["u"] is None or (grupo == "peoes") != (o["classe"] == "peao"):
+                        continue
+                    sob = max(0.0, min(x + w, o["u"][1]) - max(x, o["u"][0]))
+                    sob /= max(1.0, min(w, o["u"][1] - o["u"][0]))
+                    if sob < p["sobrep_min"]:
+                        continue
+                    custo = 1.0 - sob
+                    if d_mono is not None and math.isfinite(d_mono):
+                        tol = max(p["tol_dist"][0], p["tol_dist"][1] * d_mono)
+                        custo += abs(d_mono - o["X"]) / tol
+                    if custo <= p["custo_max"]:
+                        pares.append((custo, grupo, i, j))
+        usados_c, usados_l = set(), set()
+        for custo, grupo, i, j in sorted(pares):
+            if (grupo, i) in usados_c or j in usados_l:
+                continue
+            usados_c.add((grupo, i))
+            usados_l.add(j)
+            gr, o = res[grupo], objs[j]
+            gr["dist_lidar"][i], gr["lat_lidar"][i], gr["confirmado"][i] = o["X"], o["Y"], True
+            o["camara"] = (grupo, i)
+        # câmara dentro do alcance do LiDAR e sem par: não confirmado
+        x0, x1, y0, y1 = p["alcance"]
+        for grupo in ("veic", "duas_rodas", "peoes"):
+            gr = res.get(grupo) or {}
+            for i in range(len(gr.get("bb", []))):
+                if gr["confirmado"][i]:
+                    continue
+                d_mono, l_mono = mono[(grupo, i)]
+                if d_mono is None:
+                    continue
+                xb, yb = cx - d_mono, cy - l_mono
+                if x0 + 1.0 <= xb <= x1 and y0 + 0.5 <= yb <= y1 - 0.5:
+                    gr["confirmado"][i] = False
+        # os que só o LiDAR vê: seguimento próprio (os IDs do G04 mudam de nuvem para nuvem)
+        out["so_lidar"] = self._seguir(t, [o for j, o in enumerate(objs) if j not in usados_l])
+        if self._nuvem is not None and self._t_nuvem is not None and abs(t - self._t_nuvem) <= p["atraso_max"]:
+            xy = self._nuvem[:, :2] - (v_ego * (t - self._t_nuvem) if v_ego else 0.0, 0.0)
+            out["nuvem_xy"] = xy
+        return out
+
+    def _seguir(self, t, objs):
+        p = self.p
+        livres = dict(self._trilhos)
+        saida = []
+        for o in sorted(objs, key=lambda o: o["X"]):
+            melhor, dmin = None, p["gate"]
+            for k, tr in livres.items():
+                dd = math.hypot(o["x"] - tr["x"], o["y"] - tr["y"])
+                if dd < dmin:
+                    melhor, dmin = k, dd
+            if melhor is None:
+                melhor = self._prox_id
+                self._prox_id += 1
+                tr = dict(hist=[])
+            else:
+                tr = livres.pop(melhor)
+            hist = [a for a in tr["hist"] if t - a[0] <= p["janela_vel"]] + [(t, o["X"])]
+            tr = dict(x=o["x"], y=o["y"], t=t, hist=hist)
+            self._trilhos[melhor] = tr
+            vrel = None
+            if len(hist) >= 4 and hist[-1][0] - hist[0][0] >= p["min_duracao_vel"]:
+                vrel = -declive_robusto([a[0] - hist[0][0] for a in hist], [a[1] for a in hist])
+            ttc = o["X"] / vrel if vrel is not None and vrel > 0.5 else float("inf")
+            saida.append(dict(o, id=melhor, vrel=vrel, ttc=ttc))
+        for k in [k for k, tr in self._trilhos.items() if t - tr["t"] > p["vida"]]:
+            del self._trilhos[k]
+        return saida
+
+
+def _monocular(bb, g):
+    """(X, Y) no chão da base da caixa, pelo modelo da câmara; (None, None) sem chão."""
+    x, y, w, h = bb
+    if y + h <= g["y_h"] + 3:
+        return None, None
+    X, Y = img_para_chao(x + w / 2.0, min(y + h, g["H"] - 1.0), g)
+    return (X, Y) if math.isfinite(X) and X > 0 else (None, None)

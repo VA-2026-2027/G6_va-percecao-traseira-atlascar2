@@ -48,7 +48,7 @@ def exportar_stats_csv(stats, caminho):
                 if v is None or v == float("inf"):
                     v = ""
                 elif isinstance(v, float):
-                    v = f"{v:.3f}"
+                    v = f"{v:.7f}" if c in ("lat", "lon") else f"{v:.3f}"
                 vals.append(str(v).replace(",", ";"))
             f.write(",".join(vals) + "\n")
     print(f"Resumo por frame (avisos, distâncias) exportado para {caminho}")

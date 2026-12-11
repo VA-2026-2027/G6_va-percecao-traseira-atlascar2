@@ -1,4 +1,5 @@
-# Imagem do grupo G6 (ROS 2 Jazzy) — câmara traseira do ATLASCAR2.
+# Imagem do grupo G6 (ROS 2 Jazzy) — câmara traseira do ATLASCAR2. Parte 2: a mesma imagem corre
+# também os sensores e os nós do G7 (GNSS/INS NovAtel, CAN, encoder, ESKF 3D) e do G04 (Velodyne VLP-16).
 # Quando a imagem base dos docentes estiver publicada no repositório comum, basta trocar o BASE_IMAGE:
 #   docker compose build --build-arg BASE_IMAGE=<imagem-base-do-repositorio-comum>
 ARG BASE_IMAGE=ros:jazzy-ros-base
@@ -7,9 +8,17 @@ FROM ${BASE_IMAGE}
 SHELL ["/bin/bash", "-c"]
 
 # Tudo o que a app precisa é instalado aqui. Se não está no Dockerfile, não existe.
-# Driver da câmara (usb_cam), compressão de imagem, gravação MCAP, URDF, visualização.
+# Driver da câmara (usb_cam), compressão de imagem, gravação MCAP, URDF, visualização;
+# G7: driver NovAtel, CAN (SocketCAN), encoder (série); G04: driver e nuvem do Velodyne.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-usb-cam \
+        ros-jazzy-novatel-oem7-driver \
+        ros-jazzy-ros2-socketcan \
+        ros-jazzy-can-msgs \
+        ros-jazzy-ackermann-msgs \
+        ros-jazzy-velodyne \
+        ros-jazzy-sensor-msgs-py \
+        iproute2 can-utils python3-serial python3-scipy \
         ros-jazzy-image-transport-plugins \
         ros-jazzy-rosbag2-storage-mcap \
         ros-jazzy-foxglove-bridge \
@@ -43,10 +52,16 @@ RUN pip3 install --no-cache-dir --break-system-packages . "numpy<2" \
 RUN cd modelos && python3 -c "from ultralytics import YOLO; YOLO('yolo11n.pt'); YOLO('yolo11m.pt')"
 ENV VA_PROJETO=/ws/projeto
 
-# Workspace ROS 2: o pacote comum (va_planeamento) e os do grupo (va_g06, va_percecao_msgs)
+# Workspace ROS 2: o pacote comum (va_planeamento), os do grupo (va_g06, va_percecao_msgs) e os
+# dos grupos parceiros da parte 2 (va_g07 do G7, lidar_traseiro do G04)
 WORKDIR /ws
 COPY src/ src/
 RUN source /opt/ros/jazzy/setup.bash && colcon build
+
+# Scripts dos sensores do G7 (driver NovAtel, CAN, encoder), com fim de linha LF garantido
+COPY docker/g07/ /usr/local/bin/
+RUN sed -i 's/\r$//' /usr/local/bin/*.sh /usr/local/bin/*.py \
+    && chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py
 
 # Entrypoint: carrega o ROS 2 e o workspace antes de qualquer comando
 RUN printf '%s\n' '#!/bin/bash' 'set -e' \

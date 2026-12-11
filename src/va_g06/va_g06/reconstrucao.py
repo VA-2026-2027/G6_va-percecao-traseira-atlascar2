@@ -10,7 +10,8 @@ com quaisquer objetos com os mesmos campos (e testa-se sem ROS).
 import math
 
 GRUPO = {"veiculo": "veic", "duas_rodas": "duas_rodas", "peao": "peoes", "sinal": "sinais"}
-CAMPOS = ("bb", "sc", "id", "tipo", "dist", "lat", "faixa", "cortada", "ttc", "vrel", "mov")
+CAMPOS = ("bb", "sc", "id", "tipo", "dist", "lat", "faixa", "cortada", "ttc", "vrel", "mov",
+          "fonte_dist")
 
 
 def _num(v):
@@ -51,6 +52,7 @@ def grupos(msg_agentes, traseira=True):
         g["ttc"].append(float(a.ttc))
         g["vrel"].append(_num(a.vel_aproximacao))
         g["mov"].append(getattr(a, "movimento", "") or "")
+        g["fonte_dist"].append(getattr(a, "fonte_distancia", "") or None)
     return res
 
 
@@ -161,3 +163,56 @@ def resultados(msg_agentes, msg_pav, msg_seg, forma, params_linhas=None, traseir
         res["linhas"] = linhas(msg_pav, forma, params_linhas, traseira)
     res["seg"] = seguranca(msg_seg, res, msg_pav) if msg_seg is not None else {}
     return res
+
+
+# --------------------------------------------------------------------------- parte 2
+SETORES = ("esquerda", "centro", "direita")
+
+
+def _xy(pontos):
+    import numpy as np
+    return np.array([[p.x, p.y] for p in pontos], float).reshape(-1, 2)
+
+
+def estacionamento(msg):
+    """Estacionamento -> o res['estac'] do desenho (percecao/desenho_nav.py)."""
+    if msg is None or not msg.ativo:
+        return {"ativo": False}
+    import numpy as np
+    setores = {s: {"d": _num(msg.distancia_setor[i]), "nivel": msg.nivel_setor[i] or "livre",
+                   "estimado": bool(msg.setor_estimado[i])} for i, s in enumerate(SETORES)}
+    trajeto = {}
+    if len(msg.borda_esquerda) and len(msg.borda_direita):
+        trajeto = {"esquerda": _xy(msg.borda_esquerda), "direita": _xy(msg.borda_direita)}
+    return {"ativo": True, "nivel": msg.nivel or "livre", "setores": setores,
+            "d_min": _num(msg.distancia_minima), "d_toque": _num(msg.distancia_toque),
+            "toque_estimado": bool(msg.toque_estimado), "bip": _num(msg.periodo_bip),
+            "direcao": _num(msg.direcao), "fonte_direcao": msg.fonte_direcao or None,
+            "fontes": list(msg.fontes), "x_para_choques": float(msg.x_para_choques),
+            "largura": float(msg.largura), "trajeto": trajeto,
+            "pontos": _xy(msg.obstaculos),
+            "estimados": np.array([p.z > 0.5 for p in msg.obstaculos], bool)}
+
+
+def manobras(msg, camara_xy=(-0.5, 0.0)):
+    """Manobras -> o res['manobras'] do desenho (a escolhida é o MESMO objeto da lista)."""
+    if msg is None or not msg.ativo:
+        return {"ativo": False}
+    import numpy as np
+    cands = []
+    for c in msg.candidatas:
+        xy = _xy(c.pontos)
+        cands.append({"lado": c.lado, "T": float(c.duracao), "valida": bool(c.valida),
+                      "motivo": c.motivo, "custo": _num(c.custo), "x": xy[:, 0], "y": xy[:, 1]})
+    esc = cands[msg.escolhida] if 0 <= msg.escolhida < len(cands) else None
+    lados = {}
+    for lado in ("esquerda", "direita"):
+        do_lado = [c for c in cands if c["lado"] == lado]
+        if any(c["valida"] for c in do_lado):
+            lados[lado] = ("livre", "")
+        else:
+            motivo = next((c["motivo"] for c in do_lado if c["motivo"]), "")
+            lados[lado] = ("proibido" if motivo == "linha continua" else "ocupado", motivo)
+    return {"ativo": True, "candidatas": cands, "escolhida": esc, "lados": lados,
+            "fonte_estrada": msg.fonte_estrada, "camara_xy": tuple(camara_xy),
+            "estrada": np.zeros((0, 2))}

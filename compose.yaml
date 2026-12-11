@@ -1,15 +1,20 @@
 # Projeto do grupo G6 — câmara traseira do ATLASCAR2:
 #   câmara -> perceção (deteções + grelha local) -> planeador local (A*)   (+ reação aos avisos)
-# O GRUPO, o ROS_DOMAIN_ID, o BAG e a pose da câmara vêm do ficheiro .env.
+# Parte 2, com os grupos parceiros: G7 (GNSS/INS NovAtel, CAN, encoder, ESKF 3D -> velocidade,
+# posição, volante) e G04 (Velodyne VLP-16 -> peões, veículos e obstáculos medidos).
+# O GRUPO, o ROS_DOMAIN_ID, o BAG, a pose da câmara e a ligação aos sensores vêm do ficheiro .env.
 #
 #   docker compose build
 #   docker compose --profile simulado up              -> câmara simulada + perceção + planeador
 #   docker compose --profile reproduzir up            -> o mesmo, com um bag gravado (BAG=...)
 #   docker compose --profile sensor up                -> com a câmara real ligada (Linux)
-#   ... --profile gravar                              -> grava câmara + resultados em ./data
+#   ... --profile gnss                                -> + GNSS/INS, CAN, encoder e ESKF 3D (G7)
+#   ... --profile lidar                               -> + Velodyne e a perceção 3D do G04
+#   ... --profile gravar                              -> grava tudo (sensores + resultados) em ./data
 #   ... --profile foxglove                            -> foxglove_bridge (porta 8765)
 #   ... --profile rviz                                -> rviz2 (Linux, X11)
 #   docker compose --profile rgbd up camera_rgbd      -> câmara RGB-D (driver Orbbec, profundidade)
+# No carro, tudo:  docker compose --profile sensor --profile gnss --profile lidar --profile gravar up
 # Com GPU NVIDIA:  docker compose -f compose.yaml -f compose.gpu.yaml ... up
 
 x-ros: &ros
@@ -22,28 +27,47 @@ x-ros: &ros
   network_mode: host          # Linux: o contentor usa a rede do portátil (sensores, DDS)
   ipc: host                   # necessário para o Fast DDS entre contentores com rede host
   stop_signal: SIGINT         # Ctrl+C "limpo" para os nós e para o ros2 bag
+  stop_grace_period: 30s      # tempo para o bag fechar o MCAP e para o mapa da volta
   environment: &env
     ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
     RMW_IMPLEMENTATION: rmw_fastrtps_cpp
     CAM_X: ${CAM_X:--0.50}    # pose da câmara no base_link (URDF), medir no carro
     CAM_Y: ${CAM_Y:-0.00}
-    CAM_Z: ${CAM_Z:-1.45}
+    CAM_Z: ${CAM_Z:-1.45}     # altura da câmara ao chão
     CAM_ROLL: ${CAM_ROLL:-0.0}
     CAM_PITCH: ${CAM_PITCH:-0.0}
     CAM_YAW: ${CAM_YAW:-3.14159}
   volumes:
     - ./data:/data            # na aquisição real, aqui monta-se o SSD externo
 
+x-g07: &g07                   # sensores do G7: as variáveis OEM7_*, CAN_* e ENCODER_* do .env
+  <<: *ros
+  profiles: [gnss]
+  env_file: .env
+  restart: unless-stopped     # volta a arrancar se o USB for desligado/religado
+  volumes:
+    - ./data:/data
+    - /dev:/dev               # portas USB/série (também se ligadas depois do arranque)
+  device_cgroup_rules:
+    - 'c 188:* rmw'           # /dev/ttyUSB*
+    - 'c 166:* rmw'           # /dev/ttyACM*
+    - 'c 4:* rmw'             # /dev/ttyS*
+
 services:
   # ----------------------------------------------------------------- fontes de dados
-  camera:                     # o driver real: Orbbec Astra Pro (cor, usb_cam) + URDF da câmara
+  carro:                      # URDF comum (G6 + G7 + G04): /tf_static de todos os sensores
+    <<: *ros
+    profiles: [sensor, gnss, lidar, urdf]
+    command: ros2 launch va_g06 carro.launch.py
+
+  camera:                     # o driver real: Orbbec Astra Pro (cor, usb_cam)
     <<: *ros
     profiles: [sensor]
     privileged: true          # acesso a /dev/video*
     volumes:
       - ./data:/data
       - /dev:/dev
-    command: ros2 launch va_g06 camera_tras.launch.py
+    command: ros2 launch va_g06 camera_tras.launch.py urdf:=false
 
   simulador:                  # câmara simulada (sem carro nem bag): vídeo em ./data ou estrada sintética
     <<: *ros
@@ -52,20 +76,67 @@ services:
       ros2 launch va_g06 simulado.launch.py
       video:=${VIDEO_SIM:-} metade:=${METADE_SIM:-}
 
-  reprodutor:                 # reproduz um bag de ./data (só os tópicos em TOPICOS, ver .env)
-    <<: *ros
+  reprodutor:                 # reproduz um bag de ./data: os sensores e o que os parceiros publicam
+    <<: *ros                  # (os resultados /g06/* são refeitos pela perceção); TOPICOS no .env
     profiles: [reproduzir]
     command: >
       ros2 bag play /data/${BAG:-indicar_BAG} --loop
-      --topics ${TOPICOS:-${IMAGE_TOPIC:-/atlascar2/camera_tras/image_raw/compressed} /tf /tf_static}
+      --topics ${TOPICOS:-${IMAGE_TOPIC:-/atlascar2/camera_tras/image_raw/compressed}
+      /atlascar2/camera_tras/camera_info /tf /tf_static
+      /localizacao/eskf3d /localizacao/eskf3d/odom /can/steering_angle
+      /novatel/oem7/inspva /novatel/oem7/fix
+      /velodyne_points /g04/classificacao /g04/classificacao_markers /g04/obstaculos}
+
+  # --- G7: GNSS/INS NovAtel SPAN-IGM, CAN do carro, encoder da roda, ESKF 3D ---
+  driver:                     # recetor NovAtel (porta/IP do .env: OEM7_*)
+    <<: *g07
+    command: oem7_driver.sh
+
+  can:                        # CAN (USB2CAN, só escuta): /can/raw e /can/steering_angle
+    <<: *g07
+    cap_add:
+      - NET_ADMIN             # configurar a interface SocketCAN (bitrate, listen-only)
+    command: can.sh
+
+  encoder:                    # encoder da roda (Arduino, série): /encoder/posicao
+    <<: *g07
+    command: encoder.py
+
+  localizacao:                # ESKF 3D em tempo real -> /localizacao/eskf3d (+ /odom) e TF map -> base_link
+    <<: *g07
+    command: >
+      ros2 run va_g07 eskf3d_no --ros-args
+      --params-file /ws/install/va_g07/share/va_g07/config/params.yaml
+      -p publicar_tf:=true -p frame_local:=map
+
+  # --- G04: Velodyne VLP-16 e perceção 3D traseira ---
+  velodyne:                   # driver do VLP-16 (pacotes UDP; IP do .env: VELODYNE_IP)
+    <<: *ros
+    profiles: [lidar]
+    restart: unless-stopped
+    command: >
+      ros2 run velodyne_driver velodyne_driver_node --ros-args
+      -p model:=VLP16 -p rpm:=600.0 -p frame_id:=velodyne
+      -p device_ip:=${VELODYNE_IP:-192.168.1.201} -p port:=2368
+
+  velodyne_nuvem:             # pacotes -> nuvem /velodyne_points (frame velodyne, do URDF comum)
+    <<: *ros
+    profiles: [lidar]
+    command: ros2 launch velodyne_pointcloud velodyne_transform_node-VLP16-launch.py
+
+  lidar:                      # G04: solo/obstáculos e classificação -> /g04/*
+    <<: *ros
+    profiles: [lidar]
+    command: ros2 launch lidar_traseiro lidar.launch.py
 
   # ----------------------------------------------------------------- processamento
-  percecao:                   # o nó do grupo: imagem -> deteções, avisos, grelha_local (+ reação)
-    <<: *ros
+  percecao:                   # o nó do grupo: imagem (+ G7 + G04) -> deteções, avisos, grelha_local,
+    <<: *ros                  # estacionamento, manobras (+ visualização e reação)
     command: >
       ros2 launch va_g06 percecao.launch.py namespace:=/${GRUPO:-g06}
       modelo:=${MODELO:-modelos/yolo11n.pt} imgsz:=${IMGSZ:-640}
       image_topic:=${IMAGE_TOPIC:-/atlascar2/camera_tras/image_raw/compressed} comprimida:=${COMPRIMIDA:-true}
+      rota:=${ROTA:-} pasta_mapa:=/data
 
   planeador:                  # comum a todos: grelha_local -> caminho_local + estado
     <<: *ros
@@ -74,18 +145,13 @@ services:
       --params-file /ws/install/va_g06/share/va_g06/config/params.yaml
 
   # ----------------------------------------------------------------- gravação e visualização
-  gravador:
-    <<: *ros
-    profiles: [gravar]
+  gravador:                   # um só bag com os três grupos: câmara, LiDAR, GNSS/INS, CAN, encoder,
+    <<: *ros                  # os resultados (G6, G7, G04) e as TF. Sem a imagem anotada (é desenho)
+    profiles: [gravar]        # nem as nuvens intermédias do G04 (refazem-se do /velodyne_points)
     command: >
       bash -c 'exec ros2 bag record -s mcap
-      -o /data/${GRUPO:-g06}_camtras_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
-      /atlascar2/camera_tras/image_raw/compressed /atlascar2/camera_tras/camera_info
-      /tf /tf_static
-      /${GRUPO:-g06}/grelha_local /${GRUPO:-g06}/zona_proibida
-      /${GRUPO:-g06}/caminho_local /${GRUPO:-g06}/estado
-      /${GRUPO:-g06}/percecao/agentes /${GRUPO:-g06}/percecao/pavimento
-      /${GRUPO:-g06}/percecao/seguranca /${GRUPO:-g06}/reacao/acao'
+      -o /data/${GRUPO:-g06}_atlascar2_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
+      -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_points|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|g04/(classificacao|classificacao_markers|obstaculos)|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
 
   foxglove:
     <<: *ros

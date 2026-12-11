@@ -6,4 +6,5 @@
 !percecao/
 !modelos/
 !src/
+!docker/
 **/__pycache__
