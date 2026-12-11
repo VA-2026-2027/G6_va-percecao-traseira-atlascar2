@@ -4,7 +4,7 @@
 def exportar_csv(resultados, caminho):
     grupos = ("veic", "duas_rodas", "peoes", "sinais")
     with open(caminho, "w", encoding="utf-8") as f:
-        f.write("frame,grupo,classe,id,x,y,w,h,conf,dist_m,faixa,ttc_s\n")
+        f.write("frame,grupo,classe,id,x,y,w,h,conf,dist_m,faixa,ttc_s,vel_aprox_ms,movimento\n")
         for k, res in enumerate(resultados):
             for g in grupos:
                 gr = res.get(g, {})
@@ -19,10 +19,13 @@ def exportar_csv(resultados, caminho):
                     d = _campo(gr, "dist", j)
                     faixa = _campo(gr, "faixa", j, "") or ""
                     ttc = _campo(gr, "ttc", j)
+                    vrel = _campo(gr, "vrel", j)
+                    mov = _campo(gr, "mov", j, "") or ""
                     f.write(f"{k},{g},{cl},{oid},{bb[0]:.1f},{bb[1]:.1f},"
                             f"{bb[2]:.1f},{bb[3]:.1f},{sc:.3f},"
                             f"{'' if d is None else f'{d:.1f}'},{faixa},"
-                            f"{'' if ttc is None or ttc == float('inf') else f'{ttc:.2f}'}\n")
+                            f"{'' if ttc is None or ttc == float('inf') else f'{ttc:.2f}'},"
+                            f"{'' if vrel is None else f'{vrel:.2f}'},{mov}\n")
     print(f"Deteções exportadas para {caminho}")
 
 

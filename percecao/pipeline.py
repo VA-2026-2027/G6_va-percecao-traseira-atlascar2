@@ -10,8 +10,13 @@ pipeline.py — o processamento de UMA imagem, de ponta a ponta.
     linha_csv = pipe.estatisticas(res, idx)  # resumo dessa frame
 
 res é um dict com os grupos 'veic', 'duas_rodas', 'peoes', 'sinais' (caixas, IDs,
-distância, faixa, TTC), 'linhas' (faixa + marcações no pavimento), 'seg' (avisos
-de segurança) e 'sinais_vistos' (memória dos últimos sinais).
+distância, faixa, TTC, movimento), 'linhas' (faixa + marcações no pavimento), 'ego'
+(velocidade do carro e de onde vem), 'seg' (avisos de segurança) e 'sinais_vistos'
+(memória dos últimos sinais).
+
+Velocidade do carro: pipe.velocidade(v_ms) com a velocidade verdadeira (CAN, odometria,
+GPS de outro grupo); enquanto não houver (ou com velocidade(None)), a estimada pela
+câmara (egomovimento.py).
 """
 import os
 from dataclasses import dataclass, field
@@ -36,6 +41,8 @@ class Config:
     # None = sem legenda (por exemplo, a imagem do usb_cam em direto).
     zona_legenda: tuple = (0.0, 0.0, 0.30, 0.105)
     ttc: bool = True
+    ego_visual: bool = True          # velocidade do carro pela câmara quando não vem de fora
+    ego_params: dict = field(default_factory=dict)
     limiar_risco: float = 1.0        # TTC (s): perigo se TTC <= isto
     seguranca: bool = True
     seguranca_params: dict = field(default_factory=dict)
@@ -65,7 +72,10 @@ class Pipeline:
             log("Sinais: YOLO + detetor clássico (cor + forma)")
 
         self._t_ant = None
-        self._vel_kmh = None
+        self._vel_ext = None          # velocidade verdadeira do carro (m/s), se vier de fora
+        v_fixa = (cfg.seguranca_params or {}).get("vel_ego_kmh")
+        if v_fixa is not None:        # velocidade dada à mão (--vel-kmh, app): conta como externa
+            self._vel_ext = float(v_fixa) / 3.6
         self._estado_temporal()
 
     def _estado_temporal(self):
@@ -73,6 +83,7 @@ class Pipeline:
         para trás (um bag reproduzido com --loop recomeça 20 min antes): sem isto, a memória
         dos sinais não expirava e o TTC misturava instantes de duas passagens."""
         from . import aproximacao, desenho
+        from .egomovimento import EgoMovimento
         from .estabilizar import Estabilizador
         from .linhas import DetetorLinhas
         from .seguranca import AnaliseSeguranca
@@ -81,8 +92,7 @@ class Pipeline:
         self.aprox = aproximacao.Aproximacao(limiar_risco=cfg.limiar_risco) if cfg.ttc else None
         self.seguranca = AnaliseSeguranca(dict(cfg.seguranca_params, ttc_risco=cfg.limiar_risco),
                                           cfg.linhas_params) if cfg.seguranca else None
-        if self.seguranca is not None and self._vel_kmh is not None:
-            self.seguranca.p["vel_ego_kmh"] = self._vel_kmh
+        self.ego = EgoMovimento(cfg.ego_params) if cfg.ego_visual else None
         self.memoria_sinais = desenho.MemoriaSinais()
         self.estab = Estabilizador() if cfg.estabilizar else None
         pred = getattr(getattr(self.det, "model", None), "predictor", None)
@@ -91,10 +101,10 @@ class Pipeline:
 
     # ------------------------------------------------------------------
     def velocidade(self, v_ms):
-        """Velocidade do carro (m/s), se conhecida -> regra dos 2 segundos."""
-        self._vel_kmh = None if v_ms is None else 3.6 * float(v_ms)
-        if self.seguranca is not None:
-            self.seguranca.p["vel_ego_kmh"] = self._vel_kmh
+        """Velocidade verdadeira do carro (m/s; negativa = marcha-atrás), de outro sensor.
+        None = deixou de haver (volta a estimada pela câmara). Quem chama é que decide
+        quando a velocidade está velha demais (o nó ROS usa um tempo limite)."""
+        self._vel_ext = None if v_ms is None else float(v_ms)
 
     def processar(self, frame, t):
         from . import sinais as msinais
@@ -117,18 +127,36 @@ class Pipeline:
             res["linhas"] = self.det_linhas.detetar(
                 frame, excluir=res["veic"]["bb"] + res["duas_rodas"]["bb"] + res["peoes"]["bb"])
 
-        res["ttc_min"] = float("inf")
+        agentes = res["veic"]["bb"] + res["duas_rodas"]["bb"] + res["peoes"]["bb"]
+        res["ego"] = self._velocidade_carro(frame, t, res, agentes)
         if self.aprox is not None:
             for g in ("veic", "duas_rodas"):
                 res[g]["ttc"] = self.aprox.atualizar(res[g], t, g, frame.shape)
-            res["ttc_min"] = self.aprox.ttc_minimo(res["veic"]["ttc"] + res["duas_rodas"]["ttc"])
-        if self.seguranca is not None:
+        if self.seguranca is not None:     # cruza o TTC da caixa com a distância e a velocidade
             self.seguranca.analisar(frame.shape, res, t)
+        ttcs = [v for g in ("veic", "duas_rodas") for v in (res[g].get("ttc") or [])]
+        res["ttc_min"] = min((v for v in ttcs if v is not None), default=float("inf"))
         res["sinais_vistos"] = self.memoria_sinais.atualizar(frame, res["sinais"], t)
         if self.estab is not None:            # só para o desenho (os dados ficam medidos)
             res["estab"] = self.estab.atualizar(res)
         res["t"] = t
         return res
+
+    def _velocidade_carro(self, frame, t, res, agentes):
+        """A velocidade verdadeira, se houver; senão a estimada pela câmara. A estimativa
+        visual corre sempre (barata), para estar pronta quando a verdadeira faltar."""
+        vis = None
+        if self.ego is not None:
+            from .linhas import PARAMS as LP, geometria_da_imagem
+            lp = dict(LP, **(self.cfg.linhas_params or {}))
+            g = geometria_da_imagem(frame.shape[1], frame.shape[0], res.get("linhas"), lp)
+            vis = self.ego.atualizar(frame, t, g, excluir=agentes)
+        if self._vel_ext is not None:
+            return dict(v=self._vel_ext, fonte="externa",
+                        v_visual=None if vis is None else vis["v"])
+        if vis is not None and vis["v"] is not None:
+            return dict(v=vis["v"], fonte="visual", v_visual=vis["v"])
+        return dict(v=None, fonte=None, v_visual=None)
 
     def estatisticas(self, res, idx):
         """Uma linha de resumo da frame (para CSV/gráficos)."""
@@ -137,6 +165,7 @@ class Pipeline:
         mud = seg.get("mudanca", {})
         lin = res.get("linhas") or {}
         ttc_min = res.get("ttc_min", float("inf"))
+        ego = res.get("ego") or {}
         return dict(frame=idx,
                     t=res.get("t", 0.0),
                     nlinhas=lin.get("n", 0),
@@ -147,8 +176,10 @@ class Pipeline:
                     nduas=len(res["duas_rodas"]["bb"]),
                     npeoes=len(res["peoes"]["bb"]),
                     nsinais=len(res["sinais"]["bb"]),
+                    v_ego_kmh=None if ego.get("v") is None else 3.6 * ego["v"],
+                    fonte_vel=ego.get("fonte"),
                     ttc_min=ttc_min,
-                    risco=bool(ttc_min <= self.cfg.limiar_risco),
+                    risco=seg.get("estado_dist") == "perigo",
                     dist_atras=seguidor.get("d"),
                     estado_dist=seg.get("estado_dist"),
                     mudar_esq=mud.get("esquerda", (None,))[0],

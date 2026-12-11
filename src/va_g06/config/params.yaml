@@ -7,7 +7,9 @@
     # Com o compose, a imagem vem do .env (IMAGE_TOPIC, COMPRIMIDA), que se sobrepõe a isto
     image_topic: /atlascar2/camera_tras/image_raw/compressed
     comprimida: true               # false -> subscreve sensor_msgs/Image (raw)
-    velocidade_topic: /atlascar2/velocidade   # std_msgs/Float32 (m/s); "" para desligar
+    velocidade_topic: /atlascar2/velocidade   # std_msgs/Float32 (m/s, <0 = marcha-atrás); "" desliga
+    velocidade_timeout_s: 1.0      # sem velocidade há mais do que isto -> a estimada pela câmara
+    velocidade_visual: true        # estimar a velocidade do carro pela câmara (fluxo do chão)
     # Modelos. Com GPU NVIDIA: yolo11m.pt + 1280. Só CPU: yolo11n.pt + 640.
     modelo: modelos/yolo11m.pt     # relativo à pasta do projeto no contentor
     imgsz: 1280

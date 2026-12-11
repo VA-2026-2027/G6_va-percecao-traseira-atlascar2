@@ -10,7 +10,7 @@ com quaisquer objetos com os mesmos campos (e testa-se sem ROS).
 import math
 
 GRUPO = {"veiculo": "veic", "duas_rodas": "duas_rodas", "peao": "peoes", "sinal": "sinais"}
-CAMPOS = ("bb", "sc", "id", "tipo", "dist", "lat", "faixa", "cortada", "ttc", "vrel")
+CAMPOS = ("bb", "sc", "id", "tipo", "dist", "lat", "faixa", "cortada", "ttc", "vrel", "mov")
 
 
 def _num(v):
@@ -50,6 +50,7 @@ def grupos(msg_agentes, traseira=True):
         g["cortada"].append(bool(a.cortada))
         g["ttc"].append(float(a.ttc))
         g["vrel"].append(_num(a.vel_aproximacao))
+        g["mov"].append(getattr(a, "movimento", "") or "")
     return res
 
 
@@ -129,7 +130,11 @@ def seguranca(msg_seg, res, msg_pav=None):
                        "direita": (msg_seg.mudar_direita or "livre", "")},
            "alertas": [(a.nivel, a.texto) for a in msg_seg.avisos],
            "livre_atras": _num(msg_seg.espaco_livre_atras),
-           "larg_faixa": 3.5, "seguidor": None}
+           "larg_faixa": 3.5, "seguidor": None,
+           # campos novos (getattr: bags gravados antes de existirem continuam a ler-se)
+           "v_ego": _num(getattr(msg_seg, "vel_ego", float("nan"))),
+           "fonte_vel": getattr(msg_seg, "fonte_velocidade", "") or None,
+           "marcha_atras": bool(getattr(msg_seg, "marcha_atras", False))}
     if msg_pav is not None:
         seg["tipos_linha"] = {L.lado: L.tipo for L in msg_pav.linhas
                               if L.lado in ("esquerda", "direita")}

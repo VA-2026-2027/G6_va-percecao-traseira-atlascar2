@@ -5,8 +5,10 @@ Nó 'percecao' — a perceção da câmara traseira, AO VIVO, em ROS 2.
 SUBSCREVE
   <image_topic>  (sensor_msgs/CompressedImage ou sensor_msgs/Image)
                  por omissão /atlascar2/camera_tras/image_raw/compressed (o driver usb_cam)
-  <velocidade_topic> (std_msgs/Float32, m/s, OPCIONAL) velocidade do carro
-                 -> distância de segurança pela regra dos 2 segundos
+  <velocidade_topic> (std_msgs/Float32, m/s, OPCIONAL; negativa = marcha-atrás) velocidade
+                 do carro -> regra dos 2 segundos, objetos parados/em movimento, TTC em
+                 marcha-atrás. Sem ela (ou parada há mais de velocidade_timeout_s), usa-se
+                 a velocidade estimada pela própria câmara (percecao/egomovimento.py).
 
 PUBLICA (no namespace do grupo, por omissão /g06/...)
   grelha_local         nav_msgs/OccupancyGrid           grelha de ocupação no base_link
@@ -64,6 +66,8 @@ class NoPercecao(Node):
         P("image_topic", "/atlascar2/camera_tras/image_raw/compressed")
         P("comprimida", True)                 # False -> sensor_msgs/Image (raw)
         P("velocidade_topic", "/atlascar2/velocidade")
+        P("velocidade_timeout_s", 1.0)        # sem mensagens há mais do que isto -> câmara
+        P("velocidade_visual", True)          # estimar a velocidade pela câmara (reserva)
         P("pasta_projeto", os.environ.get("VA_PROJETO", "/ws/projeto"))
         P("modelo", "modelos/yolo11m.pt")     # sem GPU: modelos/yolo11n.pt + imgsz 640
         P("imgsz", 1280)
@@ -134,7 +138,8 @@ class NoPercecao(Node):
             linhas=bool(g("linhas")), linhas_params=linhas_params,
             sinais_det=no_projeto(g("sinais_det")), sinais_cls=no_projeto(g("sinais_cls")),
             sinais_pt=no_projeto(g("sinais_pt")),
-            limiar_risco=self.limiar, seguranca_params=seg_params),
+            limiar_risco=self.limiar, seguranca_params=seg_params,
+            ego_visual=bool(g("velocidade_visual"))),
             log=lambda m: self.get_logger().info(m))
         self.lado_carro = (self.pipe.seguranca.lado_carro if self.pipe.seguranca else
                            (lambda l: {"img_esq": "direita", "img_dir": "esquerda"}[l]))
@@ -152,6 +157,9 @@ class NoPercecao(Node):
         self.create_subscription(tipo, g("image_topic"), self._on_imagem, qos_profile_sensor_data)
         if g("velocidade_topic"):
             self.create_subscription(Float32, g("velocidade_topic"), self._on_velocidade, 10)
+
+        self._vel = None                      # (m/s, instante de chegada)
+        self.vel_timeout = float(g("velocidade_timeout_s"))
 
         # ---- thread de processamento (sempre a imagem mais recente) ----
         self._ultima = None
@@ -171,7 +179,7 @@ class NoPercecao(Node):
             self._cv.notify()
 
     def _on_velocidade(self, msg):
-        self.pipe.velocidade(msg.data)
+        self._vel = (float(msg.data), time.monotonic())
 
     def _descodificar(self, msg):
         import cv2
@@ -209,6 +217,10 @@ class NoPercecao(Node):
             return
         st = msg.header.stamp
         t = st.sec + st.nanosec * 1e-9 or self.get_clock().now().nanoseconds * 1e-9
+        # a velocidade verdadeira só vale enquanto chegar; depois, a estimada pela câmara
+        v = self._vel
+        fresca = v is not None and time.monotonic() - v[1] <= self.vel_timeout
+        self.pipe.velocidade(v[0] if fresca else None)
         res = self.pipe.processar(frame, t)
         h = msg.header
         if not h.frame_id:

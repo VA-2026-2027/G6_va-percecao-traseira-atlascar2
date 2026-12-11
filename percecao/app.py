@@ -73,8 +73,14 @@ def processar(fonte, cfg=None, progresso=None, parar=None, gravar_video=False,
     resultados, stats = [], []
     t0 = time.time()
     n_total = min(fonte.n, max_frames) if max_frames and fonte.n else (max_frames or fonte.n)
+    tempo = getattr(fonte, "tempo", None)
+    vel_bag = getattr(fonte, "velocidade", None) is not None
+    if vel_bag:
+        log("Velocidade do carro: a do bag (a estimada pela câmara fica de reserva)")
     for idx, frame in fonte.iterar():
-        res = pipe.processar(frame, idx / (fonte.fps or 15.0))
+        if vel_bag:
+            pipe.velocidade(fonte.velocidade_em(idx))
+        res = pipe.processar(frame, tempo(idx) if tempo else idx / (fonte.fps or 15.0))
         resultados.append(res)
         stats.append(pipe.estatisticas(res, idx))
         if gravar_video:

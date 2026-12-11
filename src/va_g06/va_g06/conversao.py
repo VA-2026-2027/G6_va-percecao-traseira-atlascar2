@@ -68,6 +68,7 @@ def agentes(res, header, lado_carro):
             a.cortada = bool(_get(gr, "cortada", i, False))
             a.ttc = _f(_get(gr, "ttc", i), INF)
             a.vel_aproximacao = _f(_get(gr, "vrel", i))
+            a.movimento = _get(gr, "mov", i, "") or ""
             msg.agentes.append(a)
     return msg
 
@@ -140,6 +141,10 @@ def seguranca(res, header):
     msg.mudar_esquerda = mud.get("esquerda", ("livre", ""))[0]
     msg.mudar_direita = mud.get("direita", ("livre", ""))[0]
     msg.espaco_livre_atras = _f(seg.get("livre_atras"))
+    msg.marcha_atras = bool(seg.get("marcha_atras", False))
+    msg.ttc_marcha_atras = _f(seg.get("ttc_marcha_atras"), INF)
+    msg.vel_ego = _f(seg.get("v_ego"))
+    msg.fonte_velocidade = seg.get("fonte_vel") or ""
     msg.avisos = [Aviso(nivel=n, texto=t) for n, t in seg.get("alertas", [])]
     return msg
 

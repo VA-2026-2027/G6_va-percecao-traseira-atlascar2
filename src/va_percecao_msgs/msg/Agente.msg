@@ -25,3 +25,6 @@ bool cortada              # a caixa sai por baixo da imagem (esta ainda mais per
 
 float32 ttc               # tempo ate a colisao (s); +inf se nao se aproxima
 float32 vel_aproximacao   # m/s (>0 = a aproximar-se); NaN se desconhecida
+# movimento proprio, com a velocidade do carro: parado | segue (no nosso sentido) |
+# contrario (sentido oposto); "" se ainda nao se sabe
+string movimento

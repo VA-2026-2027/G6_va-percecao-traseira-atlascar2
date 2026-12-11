@@ -204,6 +204,15 @@ def geometria(chave):
     return g, u.astype(np.float32), v.astype(np.float32), valido
 
 
+def geometria_da_imagem(W, H, lin, p):
+    """Geometria (g) do chão para uma imagem: a do detetor de linhas, se correu, ou a do
+    horizonte fixo (medido ou pela inclinação da câmara)."""
+    if lin and lin.get("chave"):
+        return geometria(tuple(lin["chave"]))[0]
+    y_h = horizonte_fixo(W, H, p) or p["horizonte_ini"] * H
+    return geometria(chave_ipm(W, H, y_h, p))[0]
+
+
 def veic_para_img(x, y, g):
     """Ponto no chão (x à frente da câmara, y à esquerda) -> píxel (u, v)."""
     zc = x * g["c"] + g["h"] * g["s"]

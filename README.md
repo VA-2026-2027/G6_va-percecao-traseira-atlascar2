@@ -52,10 +52,10 @@ fora de linha.
 |---|---|---|---|
 | `/atlascar2/camera_tras/image_raw/compressed` | sensor_msgs/CompressedImage | `camera_tras_optical_frame` | imagem da câmara, 15 Hz (é a que se grava) |
 | `/g06/grelha_local` | nav_msgs/OccupancyGrid | `base_link` | grelha de ocupação atrás do carro |
-| `/g06/percecao/agentes` | va_percecao_msgs/Agentes | `camera_tras_optical_frame` | veículos, duas rodas, peões e sinais: ID, distância, faixa (lado do carro), TTC |
+| `/g06/percecao/agentes` | va_percecao_msgs/Agentes | `camera_tras_optical_frame` | veículos, duas rodas, peões e sinais: ID, distância, faixa (lado do carro), TTC, velocidade de aproximação, movimento (`parado`, `segue`, `contrario`) |
 | `/g06/percecao/deteccoes` | vision_msgs/Detection2DArray | idem | as mesmas caixas em tipos normalizados |
 | `/g06/percecao/pavimento` | va_percecao_msgs/Pavimento | idem | linhas da faixa e tipo (com os traços reais das tracejadas), divisória estimada, passadeiras, linhas de paragem |
-| `/g06/percecao/seguranca` | va_percecao_msgs/EstadoSeguranca | idem | veículo atrás (distância, TTC), mudança de faixa, espaço livre, avisos |
+| `/g06/percecao/seguranca` | va_percecao_msgs/EstadoSeguranca | idem | veículo atrás (distância, distância mínima, TTC), mudança de faixa, espaço livre, marcha-atrás (TTC ao obstáculo), velocidade do carro usada e de onde veio, avisos |
 | `/g06/visualizacao/imagem_anotada/compressed` | sensor_msgs/CompressedImage | idem | imagem com o painel, caixas, faixa e vista de topo (só se alguém subscrever) |
 | `/g06/visualizacao/marcadores` | visualization_msgs/MarkerArray | `camera_tras_link` | agentes em 3D |
 | `/g06/reacao/acao` | va_percecao_msgs/Acao | idem | nível e comandos (`LIGAR_QUATRO_PISCAS`, `NAO_MUDAR_ESQUERDA`, `PARAR_MARCHA_ATRAS`, …) |
@@ -175,6 +175,28 @@ completo. Figuras: `python tools/figura_grelha.py data/passeio_20261120_091854/r
 ![Deteções por imagem](docs/img/volta_deteccoes.png)
 ![Distância ao veículo que segue atrás](docs/img/volta_distancia.png)
 
+### Volta em MCAP de 11/12/2026 (velocidade do carro e TTC)
+
+Volta de 22 min pelo campus (`g06_camtras_20261211_093216_volta5`, 20 306 imagens a 15 fps,
+1280×720), processada imagem a imagem com a versão anterior e com a atual (mesmo YOLO11m a
+1280 px). A volta não tem a velocidade verdadeira: foi usada a estimada pela câmara.
+
+| Aviso (tempo total) | Antes | Agora |
+|---|---|---|
+| Veículo no ângulo morto (esquerda) | 389 s | 185 s |
+| Veículo no ângulo morto (direita) | 90 s | 20 s |
+| Veículo atrás (< distância mínima) | 267 s | 49 s |
+| Peão atrás | 14 s | 14 s |
+
+- A velocidade do carro ficou conhecida em 81 % das imagens (até ~32 km/h, incluindo as
+  marcha-atrás à saída do parque); falta nos troços de asfalto encandeado ou na sombra.
+- Os avisos retirados são, verificados à vista, carros estacionados ao longo das vias e nos
+  parques. Os que ficam são sobretudo estacionados quando a velocidade é desconhecida ou o carro
+  está quase parado (aí parado e "a seguir" não se distinguem pela câmara): a velocidade
+  verdadeira de outro grupo resolve a primeira parte.
+- O estado "atenção" do veículo atrás passou de 20 % para 3,6 % das imagens; não houve situações
+  de perigo reais na volta (nenhum TTC ≤ 1 s confirmado).
+
 ### Verificação manual na volta
 
 Sem anotação manual, verificou-se à mão o que o sistema dizia ter visto: as deteções de cada
@@ -280,13 +302,45 @@ em 25 % do tempo e perto em 16 % (antes 31 % e 10 %).
 | Estrada de montanha com curvas | 99 % | 92 % / 99 % |
 | Autoestrada com sol de frente | 97 % | 98 % / 99,5 % |
 
+### Velocidade do carro (`percecao/egomovimento.py`)
+
+A perceção precisa da velocidade do carro para distinguir um carro estacionado de um que nos segue
+(os dois aparecem atrás, no mesmo sítio), para a regra dos 2 segundos e para a marcha-atrás. Vem,
+por ordem:
+
+1. **de outro sensor**: `std_msgs/Float32` em m/s (negativa em marcha-atrás) no tópico
+   `velocidade_topic` (`/atlascar2/velocidade`). Deixa de contar se não chegar durante
+   `velocidade_timeout_s` (1 s). Na aplicação fora de linha, lê-se do bag se lá estiver
+   (`Float32` num tópico com "velocidade"/"speed", `nav_msgs/Odometry` ou `TwistStamped`);
+2. **da própria câmara**, enquanto não houver a verdadeira: o chão está parado, por isso, visto de
+   cima (modelo de chão plano, entre 3 e 10 m atrás), desliza à velocidade do carro. O deslizamento
+   mede-se por correlação de fase entre imagens seguidas, só com a textura do asfalto (a sombra do
+   próprio carro, que acompanha a câmara, é tapada) e confirmado com a imagem de há duas. Uma
+   correlação fraca (asfalto "lavado" pelo sol ou tapado pela sombra) dá velocidade desconhecida em
+   vez de um valor errado. Desliga-se com `velocidade_visual: false`.
+
+Com a velocidade, cada objeto tem a sua (velocidade do carro + velocidade de aproximação) e um
+**movimento**: `parado`, `segue` (no nosso sentido), `contrario` ou desconhecido. Os parados e os de
+sentido contrário não contam para o veículo atrás, o ângulo morto nem a mudança de faixa.
+
 ### Agentes, distância e TTC
 
 YOLO11m (COCO) a 1280 px com rastreio ByteTrack: veículos, duas rodas (o condutor fundido na caixa)
-e peões. A distância vem da base da caixa no modelo de chão plano; o tempo até à colisão, do
-crescimento da caixa (*looming*), só depois de 3 medições seguidas a crescer pelo menos 5 %/s e
-ignorando caixas cortadas pela borda. **Perigo** só com TTC ≤ 1 s; para mudar de faixa, um veículo
-ao lado com TTC ≤ 4 s já torna a manobra insegura. Sem GPU: `yolo11n.pt` a 640 px.
+e peões. A distância vem da base da caixa no modelo de chão plano. O tempo até à colisão:
+
+- **pelo crescimento da caixa** (*looming*, independente da calibração): declive robusto
+  (Theil-Sen) de ln(altura) numa janela de 1,2 s (em segundos, não em imagens: o mesmo a 15 ou a
+  7 imagens/s), com a largura a crescer também, corrigido para o instante atual (o declive mede o
+  meio da janela) e ignorando caixas cortadas pela borda;
+- **cruzado com a distância**: velocidade de aproximação por declive robusto da distância em 2 s.
+  Se a distância diz que o objeto se afasta, o crescimento era da caixa e não conta; se os dois
+  concordam, usa-se a média;
+- **em marcha-atrás**, os obstáculos parados aproximam-se à velocidade do carro: TTC = d / |v|.
+
+**Perigo** com TTC ≤ 1 s em duas atualizações seguidas, e só sai com TTC > 1,5 s (não pisca); para
+mudar de faixa, um veículo ao lado com TTC ≤ 4 s já torna a manobra insegura. A distância mínima ao
+veículo de trás é a regra dos 2 segundos com a velocidade dele (pelo menos 3 m); sem velocidade
+nenhuma, 10 m. Sem GPU: `yolo11n.pt` a 640 px.
 
 O desenho usa caixas estabilizadas no tempo (`percecao/estabilizar.py`: previsão a velocidade
 constante, confirmação e memória curta); os dados, as mensagens e as métricas usam as caixas
@@ -348,8 +402,10 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
   subidas e descidas. O horizonte foi medido na gravação a 640×480; a 1280×720 é calculado pela
   inclinação da câmara, assumindo o mesmo campo de visão de 66° nos dois modos da Astra Pro (a
   confirmar na primeira volta em direto: o horizonte desenhado deve coincidir com o fundo da estrada).
-- Os carros estacionados ainda não se distinguem dos que circulam: perto deles disparam avisos de
-  ângulo morto e de veículo atrás.
+- A velocidade estimada pela câmara é aproximada (depende da altura e do horizonte, como a
+  distância) e falha com o asfalto muito claro ou na sombra do carro (fica desconhecida). A
+  velocidade verdadeira de outro grupo substitui-a: o gravador (`--profile gravar`) ainda não grava
+  `/atlascar2/velocidade`, é preciso acrescentá-lo quando se souber o tópico.
 - A volta foi gravada em vídeo; a próxima recolha deve ser em MCAP (`--profile gravar`), com a
   profundidade, o `/tf_static` e a velocidade do carro.
 - As métricas de deteção na volta são em relação a um modelo de referência; falta uma anotação

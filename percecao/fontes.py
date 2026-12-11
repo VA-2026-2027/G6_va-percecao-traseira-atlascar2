@@ -81,6 +81,57 @@ def _fps_do_mcap(mcap_path, topico):
         return 0.0
 
 
+def _tempos_do_mcap(mcap_path, topico):
+    """Instante (s) de cada imagem do bag, sem descodificar as imagens."""
+    from mcap.reader import make_reader
+    with open(mcap_path, "rb") as f:
+        return np.array([m.log_time / 1e9 for _, c, m in make_reader(f).iter_messages(topics=[topico])])
+
+
+# velocidade do carro num bag: std_msgs/Float32 (m/s) num tópico "velocidade"/"speed",
+# nav_msgs/Odometry ou geometry_msgs/TwistStamped (linear.x)
+def _velocidade_do_mcap(mcap_path):
+    """(t, v) da velocidade do carro gravada no bag, ou None se não houver."""
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+    with open(mcap_path, "rb") as f:
+        r = make_reader(f, decoder_factories=[DecoderFactory()])
+        s = r.get_summary()
+        sch = {sid: x.name for sid, x in s.schemas.items()}
+        topico = None
+        for c in s.channels.values():
+            nome = sch.get(c.schema_id, "")
+            if (nome == "std_msgs/msg/Float32" and any(k in c.topic.lower() for k in ("veloc", "speed"))) \
+                    or nome in ("nav_msgs/msg/Odometry", "geometry_msgs/msg/TwistStamped"):
+                topico = c.topic
+                break
+        if topico is None:
+            return None
+        ts, vs = [], []
+        for _, c, m, d in r.iter_decoded_messages(topics=[topico]):
+            if hasattr(d, "data"):
+                v = d.data
+            elif hasattr(d, "twist") and hasattr(d.twist, "twist"):
+                v = d.twist.twist.linear.x
+            else:
+                v = d.twist.linear.x
+            ts.append(m.log_time / 1e9)
+            vs.append(float(v))
+    print(f"[fontes] velocidade do carro no bag: {topico} ({len(ts)} medidas)")
+    return np.column_stack([ts, vs]) if ts else None
+
+
+def _extras_do_mcap(mcap_path, avi):
+    """Ficheiros ao lado da cache .avi: instantes das imagens e velocidade do carro."""
+    topico = _topico_imagem(mcap_path)
+    np.save(avi + ".tempos.npy", _tempos_do_mcap(mcap_path, topico))
+    vel = _velocidade_do_mcap(mcap_path)
+    if vel is not None:
+        np.save(avi + ".velocidade.npy", vel)
+    elif os.path.isfile(avi + ".velocidade.npy"):
+        os.remove(avi + ".velocidade.npy")
+
+
 def _frames_do_mcap(mcap_path, topico):
     from mcap_ros2.reader import read_ros2_messages
     for m in read_ros2_messages(mcap_path, topics=[topico]):
@@ -169,6 +220,8 @@ class Fonte:
         self.tipo = None
         self._cap = None
         self._ficheiros = None
+        self.tempos = None         # instante (s) de cada imagem, se a fonte o tiver (bag)
+        self.velocidade = None     # [(t, v m/s)] da velocidade do carro, se o bag a tiver
 
         ext = os.path.splitext(str(caminho))[1].lower()
         mcap = encontrar_mcap(caminho) if os.path.isdir(caminho) or ext == ".mcap" else None
@@ -183,6 +236,12 @@ class Fonte:
                 fps = 0.0
             else:
                 avi_cache, fps, _ = exportar_mcap_para_avi(mcap, avi_cache)
+            if not os.path.isfile(avi_cache + ".tempos.npy") or \
+                    os.path.getmtime(avi_cache + ".tempos.npy") < os.path.getmtime(mcap):
+                _extras_do_mcap(mcap, avi_cache)
+            self.tempos = np.load(avi_cache + ".tempos.npy")
+            if os.path.isfile(avi_cache + ".velocidade.npy"):
+                self.velocidade = np.load(avi_cache + ".velocidade.npy")
             self.caminho = avi_cache
             self._abrir_video(self.caminho)
             if fps > 0:
@@ -223,6 +282,26 @@ class Fonte:
         self.altura, self.largura = im0.shape[:2]
 
     # ---- API ----
+    def tempo(self, k):
+        """Instante (s) da imagem k: o do bag, se houver; senão k / fps."""
+        if self.tempos is not None and 0 <= k < len(self.tempos):
+            return float(self.tempos[k] - self.tempos[0])
+        return k / (self.fps or 15.0)
+
+    def velocidade_em(self, k, tol=1.0):
+        """Velocidade do carro (m/s) gravada no bag no instante da imagem k, ou None."""
+        if self.velocidade is None or self.tempos is None or not (0 <= k < len(self.tempos)):
+            return None
+        t = self.tempos[k]
+        tv, vv = self.velocidade[:, 0], self.velocidade[:, 1]
+        j = int(np.searchsorted(tv, t))
+        viz = [i for i in (j - 1, j) if 0 <= i < len(tv) and abs(tv[i] - t) <= tol]
+        if not viz:
+            return None
+        if len(viz) == 2 and tv[viz[1]] > tv[viz[0]]:
+            return float(np.interp(t, tv[viz], vv[viz]))
+        return float(vv[viz[0]])
+
     def ler(self, k):
         """Frame k (0-based), acesso aleatório. Devolve BGR ou None.
         Em reprodução sequencial (k == posição atual) NÃO salta no ficheiro,

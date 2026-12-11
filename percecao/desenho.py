@@ -619,7 +619,7 @@ def _painel(img, res, seg, ttc_risco, e):
     f_pill = _fonte(int(11 * k), True)
     alt_p = int(20 * k)
 
-    tela = Image.new("RGBA", (pw, int(320 * k)), (0, 0, 0, 0))
+    tela = Image.new("RGBA", (pw, int(360 * k)), (0, 0, 0, 0))
     d = ImageDraw.Draw(tela)
     x, y = pad + int(4 * k), pad
 
@@ -701,6 +701,19 @@ def _painel(img, res, seg, ttc_risco, e):
                 st, _ = mud.get(lado, ("livre", ""))
                 xx += _pill(d, xx, y, f"{seta} · {st}", P_MUDAR[st], f_pill, alt_p) + int(6 * k)
             y += alt_p + int(10 * k)
+
+        # --- velocidade do carro (verdadeira ou estimada pela câmara) ---
+        v = seg.get("v_ego")
+        if v is not None:
+            fonte = {"visual": "câmara", "externa": "sensor", "fixa": "fixa"}.get(seg.get("fonte_vel"), "")
+            txt = ("marcha-atrás " if seg.get("marcha_atras") else "") + f"{abs(3.6 * v):.0f} km/h"
+            d.text((x, y + alt_p / 2), "Carro", font=f_lab, fill=P_TEXTO2, anchor="lm")
+            d.text((x + int(78 * k), y + alt_p / 2), txt, font=f_val,
+                   fill=P_AMBAR if seg.get("marcha_atras") else P_BRANCO, anchor="lm")
+            if fonte:
+                xf = x + int(78 * k) + int(d.textlength(txt, font=f_val)) + int(8 * k)
+                d.text((xf, y + alt_p / 2), f"({fonte})", font=f_lab, fill=P_CINZA, anchor="lm")
+            y += alt_p + int(6 * k)
 
         # --- estacionamento ---
         if seg.get("livre_atras") is not None:

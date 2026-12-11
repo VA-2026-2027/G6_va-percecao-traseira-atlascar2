@@ -1,74 +1,91 @@
 """
-aproximacao.py — tempo-para-colisão (TTC) dos veículos que seguem atrás.
+aproximacao.py — tempo-para-colisão (TTC) dos veículos que seguem atrás, pelo crescimento
+aparente da caixa (looming).
 
-Distintivo do Tema 2 (câmara traseira): estima
-quão depressa cada veículo rastreado se aproxima, pelo CRESCIMENTO aparente da
-sua caixa (looming). Calibração-independente: usa só a altura da caixa (px).
+Se um objeto se aproxima a velocidade constante, o seu tamanho na imagem s cresce e
+TTC = s / (ds/dt) = 1 / (d ln s / dt). Não depende da calibração da câmara (nem da altura,
+nem do horizonte): só do tamanho da caixa em píxeis.
 
-TTC ≈ s / (ds/dt), estimado por regressão linear numa janela; só reporta quando
-o objeto está mesmo a crescer (a aproximar-se). Caso contrário devolve inf.
+Contra o ruído (caixa a "respirar", carros parados, câmara a tremer):
+  - janela em SEGUNDOS (não em imagens): o mesmo comportamento a 15 ou a 7 imagens/s;
+  - declive robusto (Theil-Sen: mediana dos declives entre pares) de ln(altura): uma
+    caixa má não estraga a estimativa, como acontecia com a regressão linear;
+  - a largura tem de crescer também (uma caixa que só cresce em altura é a deteção a
+    mudar, por exemplo o tejadilho a entrar, não o carro a aproximar-se);
+  - crescimento relativo mínimo (5 %/s -> TTC até 20 s) e confirmação em várias
+    atualizações seguidas; caixas cortadas pela borda não contam (crescem sem se aproximar);
+  - o declive mede o meio da janela: o TTC é corrigido para o instante atual (sem isto
+    vinha atrasado meia janela, ~0,6 s, o que perto do limiar de 1 s é muito).
 
-Contra o ruído (carros parados, caixa a "respirar", câmara a tremer): exige um
-crescimento relativo mínimo (cres_rel_min por segundo) e que a aproximação se
-confirme em 'confirmar' atualizações seguidas.
+A segurança (seguranca.py) cruza este TTC com o da distância (d / velocidade de
+aproximação) e com a velocidade do carro.
 """
 import numpy as np
 
 
+def declive_robusto(t, y):
+    """Declive de Theil-Sen: mediana dos declives entre todos os pares (t crescente)."""
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    i, j = np.triu_indices(len(t), 1)
+    dt = t[j] - t[i]
+    ok = dt > 1e-6
+    if not ok.any():
+        return 0.0
+    return float(np.median((y[j] - y[i])[ok] / dt[ok]))
+
+
 class Aproximacao:
-    def __init__(self, janela=15, min_amostras=5, cres_min=0.3, limiar_risco=1.0,
-                 cres_rel_min=0.05, confirmar=3):
-        self.janela = janela
+    def __init__(self, janela_s=1.2, min_amostras=5, min_duracao=0.5, cres_rel_min=0.05,
+                 confirmar=2, limiar_risco=1.0, frac_largura=0.3):
+        self.janela_s = janela_s
         self.min_amostras = min_amostras
-        self.cres_min = cres_min
-        self.cres_rel_min = cres_rel_min   # 5%/s: TTC até ~20 s; abaixo disto é ruído
+        self.min_duracao = min_duracao
+        self.cres_rel_min = cres_rel_min   # 5 %/s: TTC até ~20 s; abaixo disto é ruído
         self.confirmar = confirmar
         self.limiar_risco = limiar_risco
-        self._hist = {}   # id -> (lista_t, lista_s)
-        self._seguidos = {}   # id -> nº de atualizações seguidas a aproximar-se
+        self.frac_largura = frac_largura
+        self._hist = {}       # (grupo, id) -> lista de (t, altura, largura)
+        self._seguidos = {}   # (grupo, id) -> nº de atualizações seguidas a aproximar-se
 
     def atualizar(self, veic, t, grupo="veic", forma=None):
-        """veic: dict com 'bb' e 'id'. Devolve lista de TTC (s) alinhada às caixas.
-        forma = (H, W) da imagem: uma caixa CORTADA pela borda (carro a entrar ou a sair da
-        imagem) cresce sem se aproximar — não conta para o TTC."""
+        """veic: dict com 'bb' e 'id'. Devolve a lista de TTC (s) alinhada às caixas
+        (inf = não se aproxima ou não se sabe)."""
         bbs = veic.get("bb", [])
         ids = veic.get("id", [])
         ttc = [float("inf")] * len(bbs)
-        for k, bb in enumerate(bbs):
+        for k, (x, y, w, h) in enumerate(bbs):
             oid = ids[k] if k < len(ids) else -1
-            if oid < 0:                    # sem rastreio não há histórico fiável
+            if oid is None or oid < 0:     # sem rastreio não há histórico fiável
                 continue
-            oid = (grupo, oid)
+            chave = (grupo, oid)
             if forma is not None:
                 H, W = forma[:2]
-                x, y, w, h = bb
                 m = 0.02 * W
                 if x <= m or x + w >= W - m or y + h >= H - 3:
-                    self._hist.pop(oid, None)
-                    self._seguidos.pop(oid, None)
+                    self._hist.pop(chave, None)
+                    self._seguidos.pop(chave, None)
                     continue
-            s = bb[3]                      # altura da caixa (px) = tamanho aparente
-            ts, ss = self._hist.get(oid, ([], []))
-            ts.append(t); ss.append(s)
-            if len(ts) > self.janela:
-                ts, ss = ts[-self.janela:], ss[-self.janela:]
-            self._hist[oid] = (ts, ss)
-            if len(ts) >= self.min_amostras:
-                tt = np.array(ts) - ts[0]
-                if tt[-1] > 0:
-                    p = np.polyfit(tt, np.array(ss), 1)   # s ≈ p[0]*t + p[1]
-                    dsdt, s_now = p[0], np.polyval(p, tt[-1])
-                    if dsdt > self.cres_min and s_now > 0 and dsdt / s_now >= self.cres_rel_min:
-                        n = self._seguidos[oid] = self._seguidos.get(oid, 0) + 1
-                        if n >= self.confirmar:
-                            ttc[k] = float(s_now / dsdt)
-                    else:
-                        self._seguidos[oid] = 0
+            hist = [a for a in self._hist.get(chave, []) if t - a[0] <= self.janela_s]
+            hist.append((t, max(h, 1.0), max(w, 1.0)))
+            self._hist[chave] = hist
+            if len(hist) < self.min_amostras or hist[-1][0] - hist[0][0] < self.min_duracao:
+                continue
+            tt = np.array([a[0] for a in hist]) - hist[0][0]
+            kh = declive_robusto(tt, np.log([a[1] for a in hist]))
+            kw = declive_robusto(tt, np.log([a[2] for a in hist]))
+            if kh >= self.cres_rel_min and kw >= self.frac_largura * kh:
+                n = self._seguidos[chave] = self._seguidos.get(chave, 0) + 1
+                if n >= self.confirmar:
+                    # o declive mede o crescimento a MEIO da janela; a velocidade constante o
+                    # TTC desce 1 s por segundo: corrige-se para o instante atual
+                    ttc[k] = float(max(0.05, 1.0 / kh - (tt[-1] - float(np.median(tt)))))
+            else:
+                self._seguidos[chave] = 0
         # esquece objetos que já não se veem há muito (memória não cresce sem fim)
-        velhos = [o for o, (ts, _) in self._hist.items() if t - ts[-1] > 5.0]
-        for o in velhos:
-            del self._hist[o]
-            self._seguidos.pop(o, None)
+        for c in [c for c, h in self._hist.items() if t - h[-1][0] > 5.0]:
+            del self._hist[c]
+            self._seguidos.pop(c, None)
         return ttc
 
     def ttc_minimo(self, ttc):
