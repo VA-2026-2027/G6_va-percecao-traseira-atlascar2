@@ -221,12 +221,15 @@ class Manobras:
         larg = float(seg.get("larg_faixa") or p["largura_faixa"])
         cx, cy = self.camara_xy
         fonte = "gnss"
+        estrada = None
         if rota_base_link is not None and len(rota_base_link[0]) >= 2:
             estrada = Estrada(*rota_base_link)
-        elif seg.get("centro_faixa_img") is not None:
+            if len(estrada.tx) == 0:                    # pontos repetidos: não há troço
+                estrada = None
+        if estrada is None and seg.get("centro_faixa_img") is not None:
             fonte = "camara"
             estrada = Estrada.reta(y_centro=self._centro_da_faixa(seg, cy))
-        else:
+        if estrada is None:
             # sem rota nem linhas (parques, ruas sem marcas) não há faixas para mudar: fica a
             # regra simples da segurança (veículo ao lado / a aproximar-se nessa zona)
             return dict(ativo=False, motivo="sem estrada")

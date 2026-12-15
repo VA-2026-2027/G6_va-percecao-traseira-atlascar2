@@ -199,6 +199,7 @@ class NoPercecao(Node):
         self.create_subscription(tipo, g("image_topic"), self._on_imagem, qos_profile_sensor_data)
         # o mais recente de cada entrada externa: (valor, instante de chegada)
         self._ext = {}
+        self._lidar_obj = self._lidar_nuvem = None      # (t, dados) ainda por entregar
         self.vel_timeout = float(g("velocidade_timeout_s"))
         self.nav_timeout = float(g("nav_timeout_s"))
         self.lidar_z = tuple(float(v) for v in g("lidar_z"))
@@ -272,7 +273,8 @@ class NoPercecao(Node):
             return
         st = info.get("stamp") or {}
         t = st.get("sec", 0) + st.get("nanosec", 0) * 1e-9
-        self.pipe.lidar(t or self.get_clock().now().nanoseconds * 1e-9, objetos=ler_objetos_g04(info))
+        # só se guarda aqui (thread do executor); entra no Pipeline no thread do processamento
+        self._lidar_obj = (t or self.get_clock().now().nanoseconds * 1e-9, ler_objetos_g04(info))
 
     def _on_lidar_nuvem(self, msg):
         from sensor_msgs_py import point_cloud2
@@ -282,10 +284,17 @@ class NoPercecao(Node):
         if len(xyz) > self.lidar_max:
             xyz = xyz[np.random.default_rng(0).choice(len(xyz), self.lidar_max, replace=False)]
         st = msg.header.stamp
-        self.pipe.lidar(st.sec + st.nanosec * 1e-9, nuvem=xyz)
+        self._lidar_nuvem = (st.sec + st.nanosec * 1e-9, xyz)
 
     def _entradas_externas(self):
-        """Passa ao Pipeline o que chegou dos outros grupos (só o que ainda é recente)."""
+        """Passa ao Pipeline o que chegou dos outros grupos (só o que ainda é recente).
+        Corre no thread do processamento: o Pipeline nunca é mexido por dois threads."""
+        obj, self._lidar_obj = self._lidar_obj, None
+        nuv, self._lidar_nuvem = self._lidar_nuvem, None
+        if obj is not None:
+            self.pipe.lidar(obj[0], objetos=obj[1])
+        if nuv is not None:
+            self.pipe.lidar(nuv[0], nuvem=nuv[1])
         odom = self._fresco("odom", self.vel_timeout)
         v = odom[0] if odom is not None else self._fresco("vel", self.vel_timeout)
         self.pipe.velocidade(v)

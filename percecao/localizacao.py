@@ -90,7 +90,9 @@ class Trajeto:
         p = self.pontos
         return float(np.hypot(*np.diff(p, axis=0).T).sum()) if len(p) > 1 else 0.0
 
-    def atualizar(self, t, lat, lon, rumo=None):
+    def atualizar(self, t, lat, lon, rumo=None, v=None):
+        """rumo ENU (rad) do G7, ou None (sai do movimento; v < 0 = marcha-atrás, em que o
+        carro anda ao contrário do rumo)."""
         if lat is None or lon is None or not (math.isfinite(lat) and math.isfinite(lon)):
             return
         if abs(lat) < 1e-6 and abs(lon) < 1e-6:          # recetor sem solução
@@ -105,6 +107,8 @@ class Trajeto:
         if rumo is None:                                  # pelo movimento (só a andar)
             if self._pts and math.hypot(e - self._pts[-1][0], n - self._pts[-1][1]) > 0.3:
                 rumo = math.atan2(n - self._pts[-1][1], e - self._pts[-1][0])
+                if v is not None and v < -0.2:
+                    rumo = math.atan2(-math.sin(rumo), -math.cos(rumo))
             elif self.atual is not None:
                 rumo = self.atual[2]
         self.atual = (e, n, rumo)

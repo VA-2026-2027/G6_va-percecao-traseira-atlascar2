@@ -134,6 +134,7 @@ class FusaoLidar:
                 if Xi > 0.3:
                     us.append(veic_para_img(float(Xi), float(Yi), g)[0])
             objs.append(dict(o, X=float(X.min()), Y=float(Y.mean()), Y_perto=float(Y[near]),
+                             X_medido=float((cx - o["cantos"][:, 0]).min()),
                              x=float(cantos[:, 0].max()), y=float(cantos[:, 1].mean()),
                              u=(min(us), max(us)) if us else None))
         out["objetos"] = objs
@@ -206,7 +207,11 @@ class FusaoLidar:
                 tr = dict(hist=[])
             else:
                 tr = livres.pop(melhor)
-            hist = [a for a in tr["hist"] if t - a[0] <= p["janela_vel"]] + [(t, o["X"])]
+            # a história guarda a distância MEDIDA no instante da nuvem: a mesma nuvem usada em
+            # várias imagens (câmara 15 fps, LiDAR 10 Hz) não conta duas vezes na velocidade
+            hist = [a for a in tr["hist"] if t - a[0] <= p["janela_vel"]]
+            if not hist or self._t_objs > hist[-1][0]:
+                hist.append((self._t_objs, o["X_medido"]))
             tr = dict(x=o["x"], y=o["y"], t=t, hist=hist)
             self._trilhos[melhor] = tr
             vrel = None

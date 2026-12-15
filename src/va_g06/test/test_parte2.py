@@ -62,6 +62,22 @@ def test_fusao_nao_associa_lidar_velho_nem_noutro_sitio():
     assert res["veic"]["confirmado"][0] is False                # no alcance do LiDAR e não visto
 
 
+def test_fusao_so_lidar_velocidade_conta_cada_nuvem_uma_vez():
+    """Peão só do LiDAR a aproximar-se a 2 m/s; a câmara (15 fps) reusa cada nuvem (10 Hz)."""
+    f = FusaoLidar()
+    vazio = lambda: {"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}}
+    out = None
+    for k in range(30):                                    # 2 s de câmara
+        t = k / 15.0
+        t_nuvem = math.floor(t * 10.0) / 10.0              # a nuvem mais recente
+        X = 12.0 - 2.0 * t_nuvem
+        f.objetos(t_nuvem, ler_objetos_g04({"objetos": [_obj_lidar(CAM_X - X, 0.0, "peao", 0.4, 0.4)]}))
+        out = f.associar(vazio(), G, t, v_ego=0.0)
+    o = out["so_lidar"][0]
+    assert abs(o["vrel"] - 2.0) < 0.05
+    assert all(b[0] > a[0] for a, b in zip(f._trilhos[o["id"]]["hist"], f._trilhos[o["id"]]["hist"][1:]))
+
+
 def test_seguranca_ttc_pela_distancia_do_lidar():
     """Com a distância do LiDAR, o TTC é d / velocidade de aproximação (métrico)."""
     seg = AnaliseSeguranca(linhas_params=LPAR)
@@ -188,6 +204,22 @@ def test_manobras_sem_pisca_fica_na_faixa_mesmo_fora_do_centro():
     r = m.atualizar(sem, seg, 13.9)
     assert r["escolhida"]["lado"] == "ficar"
     assert r["lados"]["esquerda"][0] == "livre" and r["lados"]["direita"][0] == "livre"
+
+
+def test_manobras_rota_degenerada_usa_as_linhas():
+    m = Manobras()
+    sem = {"veic": {"bb": []}, "duas_rodas": {}}
+    r = m.atualizar(sem, SEG, 13.9, rota_base_link=(np.zeros(3), np.zeros(3)))
+    assert r["ativo"] and r["fonte_estrada"] == "camara"
+
+
+def test_trajeto_rumo_pelo_movimento_em_marcha_atras():
+    tr = Trajeto()
+    lat0, lon0 = 40.63, -8.66
+    for k in range(5):                     # recua para norte: o carro está virado para sul
+        lat, lon = de_en(0.0, 1.0 * k, lat0, lon0)
+        tr.atualizar(float(k), float(lat), float(lon), None, v=-1.0)
+    assert abs(tr.atual[2] - (-math.pi / 2)) < 1e-3
 
 
 def test_troco_da_rota_no_sentido_do_carro():

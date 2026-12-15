@@ -130,15 +130,19 @@ class NoReacao(Node):
                 self._ativar("PARAR_MARCHA_ATRAS", "perigo", f"obstáculo a {d:.1f} m")
             elif est.nivel == "amarelo":
                 self._ativar("ABRANDAR_MARCHA_ATRAS", "atencao", f"obstáculo a {d:.1f} m")
-        if self.marcha_atras and (est is None or not est.ativo):
+        assistente = est is not None and est.ativo
+        if self.marcha_atras or assistente:
             livre = s.espaco_livre_atras
             peao = any(a.categoria == "peao" and math.isfinite(a.distancia) and a.distancia < self.d_peao
                        and a.faixa == "nossa" for a in (self.ultimos_agentes.agentes
                                                        if self.ultimos_agentes else []))
             peao = peao or any("PEAO" in a.texto.upper() for a in s.avisos)
-            if peao or (math.isfinite(livre) and livre < self.d_parar):
-                self._ativar("PARAR_MARCHA_ATRAS", "perigo",
-                             "peão atrás do carro" if peao else f"obstáculo a {livre:.1f} m")
+            if peao:            # um peão atrás pára sempre, com ou sem o assistente
+                self._ativar("PARAR_MARCHA_ATRAS", "perigo", "peão atrás do carro")
+            elif assistente:    # os obstáculos são os do assistente (acima)
+                pass
+            elif math.isfinite(livre) and livre < self.d_parar:
+                self._ativar("PARAR_MARCHA_ATRAS", "perigo", f"obstáculo a {livre:.1f} m")
             elif math.isfinite(livre) and livre < self.d_abrandar:
                 self._ativar("ABRANDAR_MARCHA_ATRAS", "atencao", f"obstáculo a {livre:.1f} m")
 

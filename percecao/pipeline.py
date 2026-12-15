@@ -202,13 +202,8 @@ class Pipeline:
         tr = self.trajeto
         if self._pose is not None:
             lat, lon, rumo = self._pose
-            tr.atualizar(t, lat, lon, rumo)
+            tr.atualizar(t, lat, lon, rumo, v=v)
         nav = dict(camara_xy=tuple(cfg.camara_xy), atual=None)
-        if tr.atual is not None:
-            for nivel, txt in seg.get("alertas", []):
-                tr.evento(t, nivel, txt)
-            nav.update(trajeto=tr, atual=tr.atual, n=len(tr._pts), n_ev=len(tr.eventos),
-                       comprimento=tr.comprimento(), latlon=tr.latlon)
         res["nav"] = nav
         # --- estacionamento em marcha-atrás (câmara + nuvem de obstáculos do LiDAR) ---
         if self.estac is not None:
@@ -249,6 +244,12 @@ class Pipeline:
             if man.get("ativo"):
                 seg["mudanca_linhas"] = seg.get("mudanca")
                 seg["mudanca"] = dict(man["lados"])
+        # --- avisos no percurso: no fim, já com os do estacionamento (PARE, ...) ---
+        if tr.atual is not None:
+            for nivel, txt in seg.get("alertas", []):
+                tr.evento(t, nivel, txt)
+            nav.update(trajeto=tr, atual=tr.atual, n=len(tr._pts), n_ev=len(tr.eventos),
+                       comprimento=tr.comprimento(), latlon=tr.latlon)
 
     def _rota_base_link(self):
         """O troço da rota (CSV do G7) à volta do carro, no base_link; None sem rota/pose."""
