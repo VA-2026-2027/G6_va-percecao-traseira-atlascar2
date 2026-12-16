@@ -61,6 +61,24 @@ class GravadorVideo:
             self.cv.release()
 
 
+def _entregar_lidar(pipe, novo, ja):
+    """Passa ao Pipeline as mensagens do G04 que ainda não lhe foram entregues."""
+    import json
+
+    from .fusao_lidar import ler_objetos_g04
+    if novo["objetos"] is not None and novo["objetos"][0] != ja["objetos"]:
+        i, t, txt = novo["objetos"]
+        ja["objetos"] = i
+        try:
+            pipe.lidar(t, objetos=ler_objetos_g04(json.loads(txt)))
+        except ValueError:
+            pass                                   # JSON estragado: fica a lista anterior
+    if novo["nuvem"] is not None and novo["nuvem"][0] != ja["nuvem"]:
+        j, t, xyz = novo["nuvem"]
+        ja["nuvem"] = j
+        pipe.lidar(t, nuvem=xyz)
+
+
 def processar(fonte, cfg=None, progresso=None, parar=None, gravar_video=False,
               fich_video="video_anotado.mp4", max_frames=0, estacionamento=False,
               log=print):
@@ -77,18 +95,30 @@ def processar(fonte, cfg=None, progresso=None, parar=None, gravar_video=False,
     vel_bag = getattr(fonte, "velocidade", None) is not None
     pose_bag = getattr(fonte, "pose", None) is not None
     dir_bag = getattr(fonte, "direcao", None) is not None
+    marcha_bag = getattr(fonte, "marcha", None) is not None
+    pisca_bag = getattr(fonte, "pisca", None) is not None
+    lidar_bag = getattr(fonte, "lidar", None) is not None
+    lidar_ja = dict(objetos=-1, nuvem=-1)         # última mensagem do G04 já entregue
     if vel_bag:
         log("Velocidade do carro: a do bag (a estimada pela câmara fica de reserva)")
     if pose_bag:
         log("Posição do carro (GNSS/INS) no bag: minimapa e mapa da volta")
     if dir_bag:
         log("Ângulo do volante (CAN) no bag: linhas-guia de estacionamento pelo volante")
+    if marcha_bag or pisca_bag:
+        log("Marcha-atrás / pisca do carro no bag")
+    if lidar_bag:
+        log("LiDAR (G04) no bag: fusão com a câmara e obstáculos no estacionamento")
     for idx, frame in fonte.iterar():
         if vel_bag:
             pipe.velocidade(fonte.velocidade_em(idx))
-        if pose_bag or dir_bag:
+        if pose_bag or dir_bag or marcha_bag or pisca_bag:
             pipe.navegacao(pose=fonte.pose_em(idx) if pose_bag else None,
-                           direcao=fonte.direcao_em(idx) if dir_bag else None)
+                           direcao=fonte.direcao_em(idx) if dir_bag else None,
+                           marcha_atras=fonte.marcha_atras_em(idx) if marcha_bag else None,
+                           pisca=fonte.pisca_em(idx) if pisca_bag else None)
+        if lidar_bag:
+            _entregar_lidar(pipe, fonte.lidar_em(idx), lidar_ja)
         res = pipe.processar(frame, tempo(idx) if tempo else idx / (fonte.fps or 15.0))
         resultados.append(res)
         stats.append(pipe.estatisticas(res, idx))

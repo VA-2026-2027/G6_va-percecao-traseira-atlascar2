@@ -256,11 +256,11 @@ class Pipeline:
         tr = self.trajeto
         if self._rota is None or tr.atual is None or tr.atual[2] is None:
             return None
-        if self._rota_en is None:
+        if self._rota_en is None or self._rota_en[0] != tr.origem:     # a origem pode mudar
             from .localizacao import para_en
-            self._rota_en = np.column_stack(para_en(self._rota[:, 0], self._rota[:, 1], *tr.origem))
+            self._rota_en = (tr.origem, np.column_stack(para_en(self._rota[:, 0], self._rota[:, 1], *tr.origem)))
         from .manobras import troco_da_rota
-        return troco_da_rota(self._rota_en, tr.atual)
+        return troco_da_rota(self._rota_en[1], tr.atual)
 
     def _velocidade_carro(self, frame, t, res, agentes):
         """A velocidade verdadeira, se houver; senão a estimada pela câmara. A estimativa

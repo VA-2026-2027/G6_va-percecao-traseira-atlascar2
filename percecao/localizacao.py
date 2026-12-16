@@ -101,7 +101,7 @@ class Trajeto:
             self.reiniciar()
         if self.origem is None:
             self.origem = (float(lat), float(lon))
-        e, n = (float(v) for v in para_en(lat, lon, *self.origem))
+        e, n = (float(a) for a in para_en(lat, lon, *self.origem))
         if rumo is not None and not math.isfinite(rumo):
             rumo = None
         if rumo is None:                                  # pelo movimento (só a andar)

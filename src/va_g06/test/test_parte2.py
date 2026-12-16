@@ -78,6 +78,14 @@ def test_fusao_so_lidar_velocidade_conta_cada_nuvem_uma_vez():
     assert all(b[0] > a[0] for a, b in zip(f._trilhos[o["id"]]["hist"], f._trilhos[o["id"]]["hist"][1:]))
 
 
+def test_fusao_nuvem_sem_lista_de_objetos_chega_ao_estacionamento():
+    f = FusaoLidar()
+    f.nuvem(0.0, np.array([[-3.0, 0.2, 0.3], [-3.5, -0.4, 0.5]]))
+    vazio = {"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}}
+    out = f.associar(vazio, G, 0.1, v_ego=-1.0)       # a recuar 1 m/s: 0.1 m mais perto
+    assert out["nuvem_xy"] is not None and abs(out["nuvem_xy"][0, 0] - (-2.9)) < 1e-9
+
+
 def test_seguranca_ttc_pela_distancia_do_lidar():
     """Com a distância do LiDAR, o TTC é d / velocidade de aproximação (métrico)."""
     seg = AnaliseSeguranca(linhas_params=LPAR)
@@ -308,3 +316,91 @@ def test_rotacao_do_carro_pela_camara():
             out = ego.atualizar(_chao_rodado(w_real * t, -1.5 * t, tex), t, G)
         assert out["v"] is not None and out["v"] < -1.0
         assert out["w"] is not None and abs(out["w"] - w_real) < 0.05
+
+
+# ------------------------------------------------------------------ bag com LiDAR, marcha e pisca
+_HDR = """================================================================================
+MSG: std_msgs/Header
+builtin_interfaces/Time stamp
+string frame_id
+================================================================================
+MSG: builtin_interfaces/Time
+int32 sec
+uint32 nanosec"""
+_DEF = {
+    "sensor_msgs/msg/CompressedImage": "std_msgs/Header header\nstring format\nuint8[] data\n" + _HDR,
+    "sensor_msgs/msg/PointCloud2": (
+        "std_msgs/Header header\nuint32 height\nuint32 width\nPointField[] fields\nbool is_bigendian\n"
+        "uint32 point_step\nuint32 row_step\nuint8[] data\nbool is_dense\n" + _HDR +
+        "\n================================================================================\n"
+        "MSG: sensor_msgs/PointField\nuint8 INT8=1\nuint8 UINT8=2\nuint8 INT16=3\nuint8 UINT16=4\n"
+        "uint8 INT32=5\nuint8 UINT32=6\nuint8 FLOAT32=7\nuint8 FLOAT64=8\nstring name\nuint32 offset\n"
+        "uint8 datatype\nuint32 count"),
+    "std_msgs/msg/String": "string data",
+    "std_msgs/msg/Bool": "bool data",
+}
+
+
+def _bag_lidar(caminho):
+    """Bag sintético: 10 imagens a 10 Hz, objetos e nuvens do G04 a 5 Hz, marcha-atrás
+    engatada aos 0.45 s e pisca à esquerda aos 0.65 s."""
+    import json
+
+    from mcap_ros2.writer import Writer
+    jpg = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))[1].tobytes()
+    with open(caminho, "wb") as f:
+        w = Writer(f)
+        sch = {k: w.register_msgdef(k, v) for k, v in _DEF.items()}
+        hdr = lambda t: {"stamp": {"sec": int(t), "nanosec": int((t % 1) * 1e9)}, "frame_id": "x"}
+        ns = lambda t: int(1_000_000_000 + t * 1e9)
+        for k in range(10):
+            t = k * 0.1
+            w.write_message("/atlascar2/camera_tras/image_raw/compressed", sch["sensor_msgs/msg/CompressedImage"],
+                            {"header": hdr(t), "format": "jpeg", "data": jpg}, log_time=ns(t), publish_time=ns(t))
+        for k in range(5):
+            t = k * 0.2 + 0.05
+            info = {"objetos": [_obj_lidar(CAM_X - (10.0 - k), 0.0)]}
+            w.write_message("/g04/classificacao", sch["std_msgs/msg/String"], {"data": json.dumps(info)},
+                            log_time=ns(t), publish_time=ns(t))
+            pts = np.array([[-3.0 - k, 0.5, 0.2], [-4.0, -1.0, 0.4]], np.float32)
+            campos = [{"name": n, "offset": 4 * i, "datatype": 7, "count": 1} for i, n in enumerate("xyz")]
+            w.write_message("/g04/obstaculos", sch["sensor_msgs/msg/PointCloud2"],
+                            {"header": hdr(t), "height": 1, "width": 2, "fields": campos, "is_bigendian": False,
+                             "point_step": 12, "row_step": 24, "data": pts.tobytes(), "is_dense": True},
+                            log_time=ns(t), publish_time=ns(t))
+        for t, v in ((0.0, False), (0.45, True)):
+            w.write_message("/atlascar2/marcha_atras", sch["std_msgs/msg/Bool"], {"data": v},
+                            log_time=ns(t), publish_time=ns(t))
+        for t, v in ((0.0, ""), (0.65, "esquerda")):
+            w.write_message("/atlascar2/pisca", sch["std_msgs/msg/String"], {"data": v},
+                            log_time=ns(t), publish_time=ns(t))
+        w.finish()
+
+
+def test_fonte_le_lidar_marcha_e_pisca_do_bag(tmp_path):
+    import pytest
+    pytest.importorskip("mcap_ros2")
+    from percecao.app import _entregar_lidar
+    from percecao.fontes import Fonte
+    bag = str(tmp_path / "b.mcap")
+    _bag_lidar(bag)
+    fonte = Fonte(bag, avi_cache=str(tmp_path / "b.avi"))
+    assert fonte.n == 10
+    assert [fonte.marcha_atras_em(k) for k in (3, 4, 5)] == [False, False, True]
+    assert [fonte.pisca_em(k) for k in (6, 7)] == [None, "esquerda"]
+    l3 = fonte.lidar_em(3)                    # 0.3 s: a mensagem de 0.25 s (k=1)
+    assert l3["objetos"][0] == 1 and abs(l3["objetos"][1] - 0.25) < 1e-6
+    assert np.allclose(l3["nuvem"][2], [[-4.0, 0.5, 0.2], [-4.0, -1.0, 0.4]])
+    assert fonte.lidar_em(0)["objetos"] is None          # antes da primeira
+
+    class P:                                   # só regista o que o pipeline receberia
+        def __init__(self):
+            self.chamadas = []
+
+        def lidar(self, t, objetos=None, nuvem=None):
+            self.chamadas.append(("obj" if objetos is not None else "nuv", round(t, 2)))
+    p, ja = P(), dict(objetos=-1, nuvem=-1)
+    for k in range(10):
+        _entregar_lidar(p, fonte.lidar_em(k), ja)
+    assert [c for c in p.chamadas if c[0] == "obj"] == [("obj", t) for t in (0.05, 0.25, 0.45, 0.65, 0.85)]
+    fonte.fechar()

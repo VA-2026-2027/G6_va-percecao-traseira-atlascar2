@@ -95,6 +95,9 @@ def _tempos_do_mcap(mcap_path, topico):
 #   pose:       /localizacao/eskf3d/odom + /localizacao/eskf3d (lat/lon do base_link)
 #               > /novatel/oem7/inspva (lat/lon do base_link: a origem do SETINSOFFSET)
 #   direção:    /can/steering_angle (ackermann_msgs/AckermannDriveStamped, rad, + = esquerda)
+#   marcha:     /atlascar2/marcha_atras (std_msgs/Bool) -> 1/0
+#   pisca:      /atlascar2/pisca (std_msgs/String) -> +1 esquerda, -1 direita, 0 nenhum
+# LiDAR (G04): /g04/classificacao (JSON) e /g04/obstaculos (PointCloud2), para fusao_lidar.
 # O /novatel/oem7/odom do driver não serve: a velocidade vem a zero.
 PERIODO_NAV = 0.1     # s: chega para a perceção (a 15 fps) e poupa memória (o INS dá 50 Hz)
 
@@ -125,24 +128,29 @@ def _navegacao_do_mcap(mcap_path):
         canais = {c.topic: sch.get(c.schema_id, "") for cid, c in s.channels.items()
                   if n_msgs.get(cid, 1) > 0}
         tem = canais.__contains__
-        vel, pose, dirc = [], [], []
+        vel, pose, dirc, marcha, pisca = [], [], [], [], []
         fix_eskf = []
         topicos = [t for t in ("/localizacao/eskf3d/odom", "/localizacao/eskf3d",
                                "/novatel/oem7/inspva", "/can/steering_angle") if tem(t)]
+        extra = [t for t in (TOPICO_MARCHA, TOPICO_PISCA) if tem(t)]
         float_vel = next((t for t, n in canais.items() if n == "std_msgs/msg/Float32"
                           and any(k in t.lower() for k in ("veloc", "speed"))), None)
         if float_vel and not (tem("/localizacao/eskf3d/odom") or tem("/novatel/oem7/inspva")):
             topicos.append(float_vel)
-        if not topicos:
+        if not topicos and not extra:
             outro = next((t for t, n in canais.items() if n in ("nav_msgs/msg/Odometry",
                          "geometry_msgs/msg/TwistStamped") and "novatel" not in t), None)
             if outro is None:
                 return {}
             topicos = [outro]
         usa_eskf = tem("/localizacao/eskf3d/odom")
-        for _, c, m, d in r.iter_decoded_messages(topics=topicos):
+        for _, c, m, d in r.iter_decoded_messages(topics=topicos + extra):
             t, tp = m.log_time / 1e9, c.topic
-            if tp == "/can/steering_angle":
+            if tp == TOPICO_MARCHA:
+                marcha.append((t, 1.0 if d.data else 0.0))
+            elif tp == TOPICO_PISCA:
+                pisca.append((t, PISCA_COD.get(str(d.data).strip().lower(), 0.0)))
+            elif tp == "/can/steering_angle":
                 dirc.append((t, float(d.drive.steering_angle)))
             elif tp == "/localizacao/eskf3d":
                 fix_eskf.append((t, float(d.latitude), float(d.longitude)))
@@ -187,13 +195,77 @@ def _navegacao_do_mcap(mcap_path):
             lst.sort(key=lambda a: a[0])
             arr = np.array(lst, dtype=float)
             out[nome] = arr[_decimar(arr[:, 0])]
+    for nome, lst in (("marcha", marcha), ("pisca", pisca)):     # estados: só as mudanças
+        if lst:
+            lst.sort(key=lambda a: a[0])
+            out[nome] = np.array([a for i, a in enumerate(lst) if i == 0 or a[1] != lst[i - 1][1]]
+                                 + [lst[-1]], dtype=float)
     if out:
         print("[fontes] navegação no bag: " + ", ".join(f"{k} ({len(v)})" for k, v in out.items())
-              + f" de {', '.join(topicos)}")
+              + f" de {', '.join(topicos + extra)}")
     return out
 
 
-NAV_FICHEIROS = ("velocidade", "pose", "direcao")
+TOPICO_MARCHA, TOPICO_PISCA = "/atlascar2/marcha_atras", "/atlascar2/pisca"
+PISCA_COD = {"esquerda": 1.0, "direita": -1.0}
+NAV_FICHEIROS = ("velocidade", "pose", "direcao", "marcha", "pisca")
+TOPICO_LIDAR_OBJ, TOPICO_LIDAR_NUVEM = "/g04/classificacao", "/g04/obstaculos"
+VERSAO_EXTRAS = 2       # sobe quando os extras mudam: as caches antigas refazem-se sozinhas
+
+
+def xyz_de_pointcloud2(d):
+    """(N, 3) float32 de um sensor_msgs/PointCloud2 já descodificado (sem ROS), sem NaN."""
+    campos = {f.name: f for f in d.fields}
+    if not all(k in campos for k in "xyz") or d.point_step <= 0:
+        return np.zeros((0, 3), np.float32)
+    n = int(d.width) * int(d.height)
+    buf = np.frombuffer(bytes(d.data), dtype=np.uint8)[: n * d.point_step]
+    n = len(buf) // d.point_step
+    tipo = {7: "f4", 8: "f8"}                       # FLOAT32, FLOAT64
+    ordem = ">" if d.is_bigendian else "<"
+    cols = []
+    for k in "xyz":
+        f = campos[k]
+        if f.datatype not in tipo:
+            return np.zeros((0, 3), np.float32)
+        dt = np.dtype(ordem + tipo[f.datatype])
+        linhas = buf[: n * d.point_step].reshape(n, d.point_step)[:, f.offset:f.offset + dt.itemsize]
+        cols.append(np.ascontiguousarray(linhas).view(dt).ravel())
+    xyz = np.column_stack(cols).astype(np.float32)
+    return xyz[np.isfinite(xyz).all(axis=1)]
+
+
+def _lidar_do_mcap(mcap_path):
+    """O que o G04 publicou no bag: dict(obj_t, obj_json, nuvem_t, nuvem_idx, nuvem_xyz), ou
+    None. Instantes = log_time (os mesmos das imagens). A nuvem fica toda junta (nuvem_xyz)
+    e nuvem_idx[i]:nuvem_idx[i+1] são os pontos da mensagem i."""
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+    with open(mcap_path, "rb") as f:
+        r = make_reader(f, decoder_factories=[DecoderFactory()])
+        s = r.get_summary()
+        topicos = [c.topic for c in s.channels.values()
+                   if c.topic in (TOPICO_LIDAR_OBJ, TOPICO_LIDAR_NUVEM)]
+        if not topicos:
+            return None
+        obj_t, obj_json, nuv_t, nuv = [], [], [], []
+        for _, c, m, d in r.iter_decoded_messages(topics=topicos):
+            if c.topic == TOPICO_LIDAR_OBJ:
+                obj_t.append(m.log_time / 1e9)
+                obj_json.append(str(d.data))
+            else:
+                nuv_t.append(m.log_time / 1e9)
+                nuv.append(xyz_de_pointcloud2(d))
+    if not obj_t and not nuv_t:
+        return None
+    o = np.argsort(obj_t, kind="stable")
+    k = np.argsort(nuv_t, kind="stable")
+    nuv = [nuv[i] for i in k]
+    idx = np.concatenate([[0], np.cumsum([len(a) for a in nuv])]).astype(np.int64)
+    print(f"[fontes] LiDAR (G04) no bag: {len(obj_t)} listas de objetos, {len(nuv_t)} nuvens")
+    return dict(obj_t=np.asarray(obj_t, float)[o], obj_json=np.asarray(obj_json, dtype=str)[o],
+                nuvem_t=np.asarray(nuv_t, float)[k], nuvem_idx=idx,
+                nuvem_xyz=np.concatenate(nuv) if nuv else np.zeros((0, 3), np.float32))
 
 
 def _extras_do_mcap(mcap_path, avi):
@@ -208,6 +280,23 @@ def _extras_do_mcap(mcap_path, avi):
             np.save(fich, nav[nome])
         elif os.path.isfile(fich):
             os.remove(fich)
+    lid = _lidar_do_mcap(mcap_path)
+    if lid is not None:
+        np.savez(avi + ".lidar.npz", **lid)
+    elif os.path.isfile(avi + ".lidar.npz"):
+        os.remove(avi + ".lidar.npz")
+    with open(avi + ".extras", "w") as f:
+        f.write(str(VERSAO_EXTRAS))
+
+
+def _extras_em_dia(mcap_path, avi):
+    try:
+        with open(avi + ".extras") as f:
+            versao = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return False
+    return (versao >= VERSAO_EXTRAS and os.path.isfile(avi + ".tempos.npy")
+            and os.path.getmtime(avi + ".tempos.npy") >= os.path.getmtime(mcap_path))
 
 
 def _frames_do_mcap(mcap_path, topico):
@@ -302,6 +391,9 @@ class Fonte:
         self.velocidade = None     # [(t, v m/s)] da velocidade do carro, se o bag a tiver
         self.pose = None           # [(t, lat, lon, rumo ENU)] do carro (GNSS/INS do G7)
         self.direcao = None        # [(t, ângulo das rodas rad)] (CAN do G7)
+        self.marcha = None         # [(t, 1/0)] marcha-atrás engatada (só as mudanças)
+        self.pisca = None          # [(t, +1 esq / -1 dir / 0)] (só as mudanças)
+        self.lidar = None          # dict do _lidar_do_mcap (objetos e nuvens do G04)
 
         ext = os.path.splitext(str(caminho))[1].lower()
         mcap = encontrar_mcap(caminho) if os.path.isdir(caminho) or ext == ".mcap" else None
@@ -316,13 +408,15 @@ class Fonte:
                 fps = 0.0
             else:
                 avi_cache, fps, _ = exportar_mcap_para_avi(mcap, avi_cache)
-            if not os.path.isfile(avi_cache + ".tempos.npy") or \
-                    os.path.getmtime(avi_cache + ".tempos.npy") < os.path.getmtime(mcap):
+            if not _extras_em_dia(mcap, avi_cache):
                 _extras_do_mcap(mcap, avi_cache)
             self.tempos = np.load(avi_cache + ".tempos.npy")
             for nome in NAV_FICHEIROS:
                 if os.path.isfile(f"{avi_cache}.{nome}.npy"):
                     setattr(self, nome, np.load(f"{avi_cache}.{nome}.npy"))
+            if os.path.isfile(avi_cache + ".lidar.npz"):
+                with np.load(avi_cache + ".lidar.npz") as z:
+                    self.lidar = {k: z[k] for k in z.files}
             self.caminho = avi_cache
             self._abrir_video(self.caminho)
             if fps > 0:
@@ -399,6 +493,41 @@ class Fonte:
         """Ângulo das rodas da frente (rad, + = esquerda) no instante da imagem k, ou None."""
         r = self._no_instante(self.direcao, k, tol)
         return None if r is None else float(r[0][1])
+
+    def _estado_em(self, arr, k):
+        """Valor de um estado gravado só nas mudanças (a última até à imagem k), ou None."""
+        if arr is None or self.tempos is None or not (0 <= k < len(self.tempos)):
+            return None
+        j = int(np.searchsorted(arr[:, 0], self.tempos[k], side="right")) - 1
+        return None if j < 0 else float(arr[j, 1])
+
+    def marcha_atras_em(self, k):
+        """True/False (marcha-atrás engatada) no instante da imagem k, ou None."""
+        v = self._estado_em(self.marcha, k)
+        return None if v is None else v > 0.5
+
+    def pisca_em(self, k):
+        """'esquerda'/'direita' (pisca ligado) no instante da imagem k, ou None."""
+        v = self._estado_em(self.pisca, k)
+        return None if not v else ("esquerda" if v > 0 else "direita")
+
+    def lidar_em(self, k, atraso_max=0.5):
+        """O que o G04 publicou por último até à imagem k: dict(objetos=(i, t, json) ou None,
+        nuvem=(i, t, xyz) ou None). i = índice da mensagem (para não a entregar duas vezes);
+        t no relógio de tempo(k). Mensagens com mais de atraso_max s ficam de fora."""
+        L = self.lidar
+        out = dict(objetos=None, nuvem=None)
+        if L is None or self.tempos is None or not (0 <= k < len(self.tempos)):
+            return out
+        tk, t0 = self.tempos[k], self.tempos[0]
+        i = int(np.searchsorted(L["obj_t"], tk, side="right")) - 1
+        if i >= 0 and tk - L["obj_t"][i] <= atraso_max:
+            out["objetos"] = (i, float(L["obj_t"][i] - t0), str(L["obj_json"][i]))
+        j = int(np.searchsorted(L["nuvem_t"], tk, side="right")) - 1
+        if j >= 0 and tk - L["nuvem_t"][j] <= atraso_max:
+            a, b = L["nuvem_idx"][j], L["nuvem_idx"][j + 1]
+            out["nuvem"] = (j, float(L["nuvem_t"][j] - t0), L["nuvem_xyz"][a:b])
+        return out
 
     def ler(self, k):
         """Frame k (0-based), acesso aleatório. Devolve BGR ou None.

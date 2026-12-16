@@ -240,6 +240,9 @@ BAG=g06_atlascar2_<data>_<hora>_<percurso> docker compose --profile reproduzir u
 - Num bag só com os sensores do G7 (sem `/localizacao/*`), o ESKF corre ao lado:
   `docker compose up localizacao` noutro terminal. Num bag só com o LiDAR (como os do G04):
   `TOPICOS=/velodyne_points` no `.env` e `docker compose up lidar carro` noutro terminal.
+- A aplicação fora de linha (`python -m percecao`, sem ROS) também lê do bag a navegação do G7,
+  a marcha-atrás, o pisca e o que o G04 publicou (`/g04/classificacao` e `/g04/obstaculos`). Um
+  bag só com o `/velodyne_points` precisa do G04 a correr, ou seja, do caminho com ROS acima.
 
 ## Como correr
 

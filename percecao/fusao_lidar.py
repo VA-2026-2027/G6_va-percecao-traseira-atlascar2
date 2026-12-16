@@ -117,6 +117,9 @@ class FusaoLidar:
                 n = len(gr.get("bb", []))
                 gr["dist_lidar"], gr["lat_lidar"], gr["confirmado"] = [None] * n, [None] * n, [None] * n
         res["lidar"] = out
+        # a nuvem de obstáculos (estacionamento) não depende da lista de objetos
+        if self._nuvem is not None and self._t_nuvem is not None and abs(t - self._t_nuvem) <= p["atraso_max"]:
+            out["nuvem_xy"] = self._nuvem[:, :2] - (v_ego * (t - self._t_nuvem) if v_ego else 0.0, 0.0)
         if self._t_objs is None or abs(t - self._t_objs) > p["atraso_max"]:
             return out
         out["ativo"] = True
@@ -186,9 +189,6 @@ class FusaoLidar:
                     gr["confirmado"][i] = False
         # os que só o LiDAR vê: seguimento próprio (os IDs do G04 mudam de nuvem para nuvem)
         out["so_lidar"] = self._seguir(t, [o for j, o in enumerate(objs) if j not in usados_l])
-        if self._nuvem is not None and self._t_nuvem is not None and abs(t - self._t_nuvem) <= p["atraso_max"]:
-            xy = self._nuvem[:, :2] - (v_ego * (t - self._t_nuvem) if v_ego else 0.0, 0.0)
-            out["nuvem_xy"] = xy
         return out
 
     def _seguir(self, t, objs):
