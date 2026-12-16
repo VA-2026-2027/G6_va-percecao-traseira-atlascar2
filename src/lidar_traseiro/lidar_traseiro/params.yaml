@@ -73,6 +73,8 @@ classificacao_objetos:
     peao_h_min: 0.55
     peao_h_max: 1.95
     peao_z_max_min: 1.15
+    peao_z_topo_max: 2.2        # m: topo acima disto não é pessoa (postes, sinais e troncos
+                                # com a base cortada pela remoção do solo; acrescentado pelo G6)
     veic_major_min: 1.35
     veic_major_max: 5.70
     veic_minor_max: 2.20

@@ -177,7 +177,10 @@ class Pipeline:
         from .linhas import PARAMS as LP, geometria_da_imagem
         geo = geometria_da_imagem(frame.shape[1], frame.shape[0], res.get("linhas"),
                                   dict(LP, **(cfg.linhas_params or {})))
-        self.fusao.associar(res, geo, t, res["ego"]["v"])     # LiDAR do G04, se houver
+        # LiDAR do G04, se houver. Com a imagem escura (noite) o YOLO falha pessoas: aí a câmara
+        # não serve para desmentir um peão do LiDAR
+        self.fusao.associar(res, geo, t, res["ego"]["v"],
+                            camara=float(frame[::8, ::8].mean()) >= self.fusao.p["brilho_min"])
         if self.aprox is not None:
             for g in ("veic", "duas_rodas"):
                 res[g]["ttc"] = self.aprox.atualizar(res[g], t, g, frame.shape)
@@ -218,7 +221,8 @@ class Pipeline:
             est = self.estac.atualizar(t, res, geo, forma, v=v, direcao=direcao, rumo=rumo,
                                        marcha_atras=self._marcha_atras,
                                        w=w if self._direcao is None else None,
-                                       lidar_xy=(res.get("lidar") or {}).get("nuvem_xy"))
+                                       lidar_xy=(res.get("lidar") or {}).get("nuvem_xy"),
+                                       lidar_z=(res.get("lidar") or {}).get("nuvem_z"))
             est["fonte_direcao"] = fonte_dir if direcao is not None else None
             res["estac"] = est
             if est.get("ativo"):
@@ -236,7 +240,7 @@ class Pipeline:
         if self.manobras is not None and not (self.estac is not None and res.get("estac", {}).get("ativo")):
             cx, cy = cfg.camara_xy
             alvos_l = [dict(x=o["x"], y=o["y"], vrel=o.get("vrel"), id=o["id"])
-                       for o in (res.get("lidar") or {}).get("so_lidar", []) if o["classe"] != "peao"]
+                       for o in (res.get("lidar") or {}).get("so_lidar", []) if o["classe"] == "veiculo"]
             man = self.manobras.atualizar(res, seg, v, self._rota_base_link(), lado_pedido=self._pisca,
                                           lidar_alvos=alvos_l)
             man["camara_xy"] = (cx, cy)

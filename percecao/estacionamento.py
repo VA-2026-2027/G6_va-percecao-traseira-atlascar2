@@ -47,6 +47,9 @@ PARAMS = dict(
     t_ligar=0.3,            # s ...durante este tempo
     v_desligar=2.0,         # m/s: a andar para a frente mais depressa do que isto -> desliga
     t_manter=15.0,          # s: parado ou devagar, fica ligado até este tempo depois do último recuo
+    d_frente=3.0,           # m: sem o sinal da marcha, desliga depois de andar isto para a frente
+                            # (as idas para a frente de uma manobra são mais curtas; no bag do G04
+                            # ficava ligado a seguir em frente a 1 m/s)
     # níveis (distância do para-choques, m) e bip (período em s; 0 = contínuo)
     d_verde=3.0, d_amarelo=1.5, d_vermelho=0.6,
     bip=dict(verde=0.8, amarelo=0.35, vermelho=0.0),
@@ -57,12 +60,27 @@ PARAMS = dict(
     vida_lidar=6.0,         # s
     camara_d_max=10.0,      # m (do pé da câmara): até onde a câmara "vê" o chão com confiança
     hfov=66.0,              # graus
-    lidar_alcance=(2.0, 15.0),  # m (do base_link): fora da zona cega junto ao carro
+    # LiDAR do G04: pose do URDF comum (calibração do G04) para saber o que ele vê. O VLP-16
+    # só olha até 15° para baixo: atrás do carro, o chão só aparece a ~2,2 m do para-choques
+    # (medido no bag do G04 de 19/11). Mais perto, um obstáculo baixo deixa de ser visto e
+    # fica na memória em vez de ser apagado.
+    lidar_xyz=(-1.12, 0.45, 1.755),     # m: x, y no base_link; altura ao chão (1,45 + 0,305)
+    lidar_rpy=(-0.262, -0.027, 1.7951958020513104),
+    lidar_fov_v=(-15.0, 15.0),          # graus (VLP-16)
+    lidar_h_min=0.3,                    # m: altura que um obstáculo baixo tem de ter para ser visto
+    lidar_alcance_max=15.0,             # m (do base_link)
     max_pontos=4000,
 )
 
 NIVEIS = ("livre", "verde", "amarelo", "vermelho")
 SETORES = ("esquerda", "centro", "direita")
+
+
+def _rpy_para_matriz(r, p, y):
+    """rpy do URDF (eixos fixos X, Y, Z) -> matriz de rotação (sensor -> carro)."""
+    cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)
+    return (np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
+            @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
 
 
 def _nivel(d, p):
@@ -91,34 +109,37 @@ class Estacionamento:
         self._t = None
         self._odo = np.zeros(3)      # pose do carro (x, y, rumo) no referencial da memória
         self._pts = np.zeros((0, 2))  # pontos no referencial da memória
-        self._info = np.zeros((0, 3))  # (instante da observação, fonte: 0 câmara 1 lidar, vida s)
+        self._info = np.zeros((0, 4))  # (instante, fonte: 0 câmara 1 lidar, vida s, altura m ou nan)
+        self._d_frente = 0.0         # m andados para a frente desde o último recuo
         self._rumo_ant = None
         self._d_vis = 3.0            # m (do pé da câmara) onde começa o chão visível
 
     # ------------------------------------------------------------------
     def atualizar(self, t, res, g, forma, v=None, direcao=None, rumo=None, marcha_atras=None,
-                  lidar_xy=None, w=None):
+                  lidar_xy=None, w=None, lidar_z=None):
         """t (s); res = resultado da perceção (já com 'dist'/'lat' da segurança); g = geometria
         das linhas da imagem; forma = (H, W); v = velocidade do carro (m/s, <0 = trás);
         direcao = ângulo das rodas (rad, + esquerda); rumo = rumo do GNSS (rad) para a
         odometria; marcha_atras = sinal do carro (bool) se houver; lidar_xy = pontos de
-        obstáculo do LiDAR no base_link (N, 2); w = rotação do carro medida pela câmara
-        (rad/s). Devolve o dict res['estac']."""
+        obstáculo do LiDAR no base_link (N, 2); lidar_z = a altura de cada um ao chão (N,),
+        se houver; w = rotação do carro medida pela câmara (rad/s). Devolve res['estac']."""
         p = self.p
         dt = 0.0 if self._t is None or not (0.0 < t - self._t < 1.0) else t - self._t
         if self._t is not None and t < self._t - 1.0:
             self.reiniciar()
         self._t = t
-        self._ligar(t, v, marcha_atras)
+        self._ligar(t, v, marcha_atras, dt)
         if not self.ativo:
-            self._pts, self._info = np.zeros((0, 2)), np.zeros((0, 3))
+            self._pts, self._info = np.zeros((0, 2)), np.zeros((0, 4))
             self._rumo_ant = None
             return dict(ativo=False)
         self._odometria(dt, v, direcao, rumo, w)
         cam, cam_vida = self._pontos_camara(res, g, forma)
         self._memorizar(t, cam, 0, cam_vida)
-        if lidar_xy is not None and len(lidar_xy):
-            self._memorizar(t, np.asarray(lidar_xy, float)[:, :2], 1)
+        if lidar_xy is not None:            # mesmo vazia: o que o LiDAR deixou de ver sai
+            xy = np.asarray(lidar_xy, float).reshape(-1, 2)
+            z = np.asarray(lidar_z, float) if lidar_z is not None and len(lidar_z) == len(xy) else None
+            self._memorizar(t, xy[:, :2], 1, alturas=z)
         pts, info = self._no_carro(), self._info
         estimado = (t - info[:, 0]) > 0.15 if len(info) else np.zeros(0, bool)
         setores = self._setores(pts, estimado)
@@ -136,20 +157,24 @@ class Estacionamento:
                     x_para_choques=p["x_para_choques"], largura=p["largura"])
 
     # ------------------------------------------------------------------
-    def _ligar(self, t, v, marcha_atras):
+    def _ligar(self, t, v, marcha_atras, dt=0.0):
         p = self.p
         recua = (marcha_atras is True) or (v is not None and v <= p["v_ligar"])
         if recua:
             self._t_recuo = self._t_recuo if self._t_recuo is not None else t
             self._t_ultimo_recuo = t
+            self._d_frente = 0.0
             if t - self._t_recuo >= p["t_ligar"] or marcha_atras is True:
                 self.ativo = True
         else:
             self._t_recuo = None
+            if v is not None and v > 0:
+                self._d_frente += v * dt
         if self.ativo:
             frente = v is not None and v >= p["v_desligar"] and marcha_atras is not True
             velho = self._t_ultimo_recuo is None or t - self._t_ultimo_recuo > p["t_manter"]
-            if frente or velho or marcha_atras is False and v is not None and v > 0.5:
+            longe = self._d_frente > p["d_frente"] and marcha_atras is not True
+            if frente or velho or longe or marcha_atras is False and v is not None and v > 0.5:
                 self.ativo = False
 
     def _odometria(self, dt, v, direcao, rumo, w=None):
@@ -193,18 +218,26 @@ class Estacionamento:
         c, s = math.cos(th), math.sin(th)
         return np.column_stack([x + xy[:, 0] * c - xy[:, 1] * s, y + xy[:, 0] * s + xy[:, 1] * c])
 
-    def _visivel(self, xy, fonte):
-        """Que pontos (base_link) caem na zona que a fonte vê agora."""
+    def _visivel(self, xy, fonte, alturas=None):
+        """Que pontos (base_link) caem na zona que a fonte vê agora. LiDAR: um ponto à altura
+        z (lidar_h_min se não se souber) vê-se se o raio até ele está no campo vertical."""
         p = self.p
         if fonte == 0:
             cx, cy = p["camara_xy"]
             X, Y = cx - xy[:, 0], cy - xy[:, 1]          # atrás da câmara, à esquerda da imagem
             ang = np.degrees(np.arctan2(np.abs(Y), np.maximum(X, 1e-6)))
             return (X >= self._d_vis + 0.3) & (X <= p["camara_d_max"]) & (ang <= p["hfov"] / 2 - 3)
+        # o raio do LiDAR até ao ponto, a lidar_h_min do chão, tem de estar no campo vertical
+        R = _rpy_para_matriz(*p["lidar_rpy"])
+        h = np.full(len(xy), p["lidar_h_min"])
+        if alturas is not None:
+            h = np.where(np.isfinite(alturas), alturas, h)
+        q = (np.column_stack([xy, h]) - np.asarray(p["lidar_xyz"])) @ R
+        el = np.degrees(np.arctan2(q[:, 2], np.hypot(q[:, 0], q[:, 1])))
         r = np.hypot(xy[:, 0], xy[:, 1])
-        return (r >= p["lidar_alcance"][0]) & (r <= p["lidar_alcance"][1])
+        return (el >= p["lidar_fov_v"][0]) & (el <= p["lidar_fov_v"][1]) & (r <= p["lidar_alcance_max"])
 
-    def _memorizar(self, t, novos_xy, fonte, vidas=None):
+    def _memorizar(self, t, novos_xy, fonte, vidas=None, alturas=None):
         p = self.p
         vida = p["vida_camara"] if fonte == 0 else p["vida_lidar"]
         if vidas is None:
@@ -214,19 +247,26 @@ class Estacionamento:
             da_fonte = self._info[:, 1] == fonte
             idade = t - self._info[:, 0]
             # na zona que a fonte vê, um ponto que não voltou a ser visto (0,3 s) já lá não está
-            apagar = da_fonte & ((self._visivel(atuais, fonte) & (idade > 0.3)) | (idade > self._info[:, 2]))
+            apagar = da_fonte & ((self._visivel(atuais, fonte, self._info[:, 3]) & (idade > 0.3))
+                                 | (idade > self._info[:, 2]))
             # quem está longe do carro já não interessa
             apagar |= np.hypot(atuais[:, 0] - p["x_para_choques"], atuais[:, 1]) > p["alcance"] + 6
             self._pts, self._info = self._pts[~apagar], self._info[~apagar]
         if len(novos_xy):
-            if fonte == 1:                                # LiDAR: uma amostra por 10 cm
+            if alturas is None:
+                alturas = np.full(len(novos_xy), np.nan)
+            if fonte == 1:                                # LiDAR: uma amostra por 10 cm, a mais alta
                 chave = np.round(novos_xy / 0.1).astype(np.int64)
-                _, idx = np.unique(chave, axis=0, return_index=True)
+                _, idx, inv = np.unique(chave, axis=0, return_index=True, return_inverse=True)
+                alto = np.full(len(idx), -np.inf)
+                np.maximum.at(alto, inv.ravel(), np.where(np.isfinite(alturas), alturas, -np.inf))
                 novos_xy, vidas = novos_xy[idx], vidas[idx]
+                alturas = np.where(np.isfinite(alto), alto, np.nan)
             self._pts = np.vstack([self._pts, self._para_memoria(novos_xy)])
             self._info = np.vstack([self._info, np.column_stack([np.full(len(novos_xy), t),
                                                                  np.full(len(novos_xy), fonte),
-                                                                 vidas[:len(novos_xy)]])])
+                                                                 vidas[:len(novos_xy)],
+                                                                 alturas[:len(novos_xy)]])])
         if len(self._pts) > 1:                           # um ponto por 10 cm (o mais recente)
             chave = np.round(self._pts / 0.1).astype(np.int64)
             ordem = np.argsort(-self._info[:, 0], kind="stable")

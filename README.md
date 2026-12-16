@@ -53,7 +53,8 @@ fora de linha.
 | `percecao` | `percecao`, `visualizador`, `reacao` (`va_g06`) | imagem da câmara, `/tf_static`, G7 e G04 (parte 2), `/atlascar2/velocidade`, `/atlascar2/pisca`, `/atlascar2/marcha_atras` | tabela seguinte |
 | `carro` (perfis `sensor`, `gnss`, `lidar`, `urdf`) | `robot_state_publisher` | — | `/tf_static` do URDF comum (parte 2) |
 | `driver`, `can`, `encoder`, `localizacao` (perfil `gnss`) | do G7 | sensores | `/novatel/oem7/*`, `/can/*`, `/encoder/*`, `/localizacao/*`, TF `map → base_link` |
-| `velodyne`, `velodyne_nuvem`, `lidar` (perfil `lidar`) | do G04 | LiDAR | `/velodyne_points`, `/g04/*` |
+| `velodyne` (perfil `lidar`) | `velodyne_driver` | LiDAR (UDP) | `/velodyne_packets` |
+| `velodyne_nuvem`, `lidar` (perfis `lidar`, `reproduzir`) | `velodyne_pointcloud`, G04 | `/velodyne_packets` | `/velodyne_points`, `/g04/*` |
 | `planeador` | `local_astar` (`va_planeamento`, comum) | `/g06/grelha_local` | `/g06/caminho_local`, `/g06/estado`, `/g06/zona_proibida` |
 
 ### Tópicos
@@ -110,13 +111,15 @@ O código dos dois grupos entrou como estava, com três alterações para a inte
   (`test_astar_g07.py`) para não chocar com o do planeador comum.
 - **G04:** os tópicos `/percecao/*` passam a `/g04/*` por remapeamento (`lidar.launch.py`), para não
   chocarem com os dos outros grupos; a pose do Velodyne vem do URDF comum, em vez de uma TF
-  identidade.
+  identidade; um peão não pode ter o topo acima de 2,2 m (parâmetro `peao_z_topo_max`, ver o
+  [teste com o bag do G04](#teste-com-o-bag-do-lidar-do-g04-19112026)).
 
 ```
 Astra Pro ---imagem------------------------------------------> percecao (G6) --> agentes, seguranca,
 NovAtel + CAN + encoder --> localizacao (G7, ESKF 3D) --odom, NavSatFix-->  |     estacionamento,
                         \---------------- /can/steering_angle ------------->|     manobras, trajetoria,
-VLP-16 --/velodyne_points--> lidar (G04) --/g04/classificacao, obstaculos-->+     grelha_local
+VLP-16 --/velodyne_packets--> velodyne_nuvem --/velodyne_points--> lidar (G04)    grelha_local
+                                      /g04/classificacao, obstaculos ----------->+
 carro (URDF comum) --/tf_static: base_footprint, camera_tras, velodyne, imu_link, gps
 localizacao --/tf: map -> base_link
 ```
@@ -135,6 +138,7 @@ pose do `.env` e o modelo 3D do carro do G04 (para o RViz e o Foxglove).
 | TTC | **distância do LiDAR** a dividir pela velocidade de aproximação (declive robusto da distância nos últimos 2 s, a partir de 0,5 s de seguimento); o crescimento da caixa só confirma | a distância dá o sinal e a escala; o crescimento depende da estabilidade da caixa |
 | Classe | **câmara** | o YOLO distingue carro, camião, mota, bicicleta e peão; o LiDAR só peão ou veículo, pelas dimensões |
 | Objeto que só o LiDAR vê | entra como obstáculo (`lidar_veic`, `lidar_peao`), com seguimento próprio (ID, velocidade, TTC) | fora dos 66° da câmara, contraluz, noite |
+| "Peão" do LiDAR que a câmara devia ver e não vê | passa a obstáculo ao fim de 8 imagens (~0,5 s): sem avisos de peão, mas o estacionamento conta com ele pela nuvem. Só com a imagem clara (nível médio ≥ 40) | o G04 classifica pelas dimensões e postes ou pilaretes passam por peões; de noite o YOLO falha pessoas |
 | Objeto que só a câmara vê, dentro da zona do LiDAR | fica, com menos confiança: os avisos precisam de 3 confirmações em vez de 2 | pode ser um falso positivo da câmara |
 
 A associação (`percecao/fusao_lidar.py`) projeta as caixas do LiDAR na imagem, compensa o
@@ -161,7 +165,8 @@ do ESKF 3D segue a estrada também no parque subterrâneo, sem GNSS; com a posi�
 
 `percecao/estacionamento.py`, como os sensores de estacionamento dos carros de série:
 - **liga-se sozinho** quando o carro recua (velocidade < −0,15 m/s durante 0,3 s, ou
-  `/atlascar2/marcha_atras`) e desliga-se ao seguir para a frente ou 15 s depois de deixar de recuar;
+  `/atlascar2/marcha_atras`) e desliga-se ao seguir para a frente (sem o sinal da marcha: mais de
+  3 m ou acima de 2 m/s) ou 15 s depois de deixar de recuar;
 - **três setores** (esquerda, centro e direita do carro): verde a menos de 3 m, amarelo a menos de
   1,5 m e vermelho a menos de 0,6 m do para-choques, com um bip cada vez mais rápido, contínuo no
   vermelho;
@@ -169,8 +174,11 @@ do ESKF 3D segue a estrada também no parque subterrâneo, sem GNSS; com a posi�
   explica a rotação vista pela câmara. Estão coloridas pela distância e dão a distância até tocar ao
   longo do trajeto previsto;
 - **obstáculos** da câmara (a face mais próxima de cada objeto no chão: um carro estacionado ao
-  lado não entra no caminho) e da nuvem de obstáculos do G04, guardados num referencial fixo ao
-  chão. O que sai da imagem por baixo continua a contar pela odometria (`~` no cartão).
+  lado não entra no caminho) e da nuvem de obstáculos do G04 (só até 2 m de altura: ramos e tetos
+  passam por cima do carro), guardados num referencial fixo ao chão. O que sai da imagem por baixo
+  ou do campo do LiDAR continua a contar pela odometria (`~` no cartão). Cada ponto do LiDAR guarda a
+  sua altura: um objeto alto que deixa de ser visto onde o LiDAR o veria sai da memória; um baixo
+  que entrou na zona cega fica.
 
 A reação usa o nível do assistente (vermelho → `PARAR_MARCHA_ATRAS`, amarelo →
 `ABRANDAR_MARCHA_ATRAS`) e o painel mostra o mesmo espaço livre. Enquanto está ligado, as
@@ -185,6 +193,67 @@ Na volta 5 (só a câmara: sem CAN nem LiDAR), as duas manobras:
   953–957 s, ao passar junto de um carro preto em diagonal; no resto, livre ou verde.
 
 ![Assistente de estacionamento na volta 5 (376 s, amarelo a 1,0 m; matrícula desfocada)](docs/img/estacionamento.jpg)
+
+### Teste com o bag do LiDAR do G04 (19/11/2026)
+
+O G04 gravou 12 minutos do VLP-16 num parque (`g00_velodyne_20261119_113314_teste`: só
+`/velodyne_points`, `/velodyne_packets` e um `/tf_static`). O bag não tem câmara, odometria nem os
+tópicos `/g04/*`. `percecao/lidar_g04.py` corre o processamento do G04 sem ROS, com as funções
+deles tal como estão em `src/lidar_traseiro`. Faz os mesmos passos dos nós: a nuvem (ou os pacotes),
+a pose do URDF comum e o `params.yaml`. O `/tf_static` do bag tem uma pose provisória do Velodyne
+(0; 0; 1,6 m, sem rotação), que o `run.sh` do G04 também não usa. `tools/lidar_g04_offline.py`
+guarda os resultados para análise:
+
+```bash
+python tools/lidar_g04_offline.py data/bags_ros2/g00_velodyne_20261119_113314_teste --saida resultados/lidar_g04
+```
+
+Resultados nas 14 432 nuvens (728 s):
+- **Pose do LiDAR:** o chão ajustado pelo G04 fica a z = 0,03 m (mediana; 5–95 %: −0,03 a 0,09 m)
+  no `base_footprint`, o que confirma a pose calibrada. O ajuste nunca falhou.
+- **Tempo:** 8,5 ms por nuvem (p95 14 ms) neste PC, com a segmentação e a classificação juntas.
+- **Objetos:** 2,2 por nuvem (0,6 peões e 1,6 veículos). Os veículos são sobretudo as filas de carros
+  estacionados. O G04 classifica só pelas dimensões, e 28 % dos "peões" tinham o topo acima de
+  2,2 m (até 2,8 m), o que nenhuma pessoa tem. Eram postes, sinais e troncos com a base cortada pela
+  remoção do solo, que fica com a altura de uma pessoa. Com o limite `peao_z_topo_max: 2.2`
+  saíram esses 3 204 (de 11 312) e não mudou mais nenhum objeto. Continuam nos obstáculos, para o
+  estacionamento.
+- **Dados em duplicado:** cada nuvem cobre uma volta completa (0,1 s, 76 pacotes), mas há duas por
+  cada 0,1 s, com 36 a 40 dos 76 pacotes em comum: na gravação corriam dois drivers. E o bag guarda
+  a nuvem (9,3 GB) e os pacotes de onde ela sai (1,3 GB). O `compose.yaml` deste projeto arranca um
+  só driver, a 600 rpm, e passou a gravar só os pacotes (ver [abaixo](#correr-com-os-três-grupos)).
+- **Pacotes sem ROS:** `percecao/velodyne.py` converte os pacotes em nuvem com as contas do
+  `velodyne_pointcloud` (calibração de fábrica do VLP-16). Comparado com as nuvens do driver no
+  mesmo bag: os mesmos pontos, pela mesma ordem e com o mesmo anel, a menos de 0,03 mm. O G04 dá
+  sobre eles os mesmos objetos em 99,8–100 % dos casos (a mesma classe, a menos de 4 cm); o resto
+  são objetos no limite, que o RANSAC do solo decide de outra forma com diferenças de 0,03 mm.
+- **Zona cega atrás:** o VLP-16 só olha até 15° para baixo e o chão só aparece a ~2,2 m do
+  para-choques (3,9–4,2 m do `base_link` atrás do carro; mais para os lados). A pose do URDF
+  prevê o mesmo. Um obstáculo baixo mais perto do que isto não é visto. Um alto vê-se: a 1 m do
+  para-choques, a partir de ~0,8 m de altura.
+
+![Nuvem do G04 vista de cima, com os objetos classificados (a cinzento claro o chão, a escuro os obstáculos)](docs/img/lidar_g04.png)
+
+A seguir, as saídas do G04 passaram pelo código da parte 2: leitura do JSON, seguimento dos
+objetos que só o LiDAR vê, segurança e estacionamento. A velocidade do carro foi estimada só
+para este teste, alinhando nuvens seguidas (ICP 2D), no lugar da do G7. O carro anda devagar no
+parque (2–4 m/s), pára e recua duas vezes (166–171 s e 178–184 s, ~6 m).
+- **Objetos parados com o carro parado:** a velocidade de aproximação medida fica entre −0,3 e
+  +0,3 m/s (5–95 %), sem falsos "a aproximar-se".
+- **Corrigido no estacionamento:** o assistente achava que o LiDAR via o chão a partir de 0,3 m do
+  para-choques. Um obstáculo baixo que entrava na zona cega era apagado da memória como se tivesse
+  desaparecido. Agora a zona que o LiDAR vê sai da pose e do campo vertical do VLP-16, à altura de
+  cada ponto.
+- **Também corrigido:**
+  - o assistente ficava ligado a seguir em frente a ~1 m/s depois da marcha-atrás (dava vermelho aos
+    185–190 s); agora desliga após 3 m;
+  - um ponto acima de 2 m deu um falso vermelho aos 185 s;
+  - uma nuvem vazia não apagava os pontos antigos do LiDAR.
+- **Avisos:** os de perigo são "peões" do G04 no corredor atrás do carro (7 episódios, por exemplo
+  aos 705–727 s, um a 3 m com 1,7 m de altura) e um carro que passou a 2–3 m atrás aos 679 s
+  (TTC 0,9 s). O limite dos postes não mudou nenhum: são objetos com a altura de uma pessoa, e
+  sem câmara não dá para saber quais o são. Com a câmara, um "peão" que o YOLO não vê passa a
+  obstáculo (ver [Câmara e LiDAR](#câmara-e-lidar-o-que-substitui-e-o-que-confirma)).
 
 ### Mudança de faixa com trajetórias candidatas (Frenet)
 
@@ -233,16 +302,20 @@ docker compose --profile sensor --profile gnss --profile lidar --profile gravar 
 BAG=g06_atlascar2_<data>_<hora>_<percurso> docker compose --profile reproduzir up
 ```
 
-- O gravador guarda a câmara, o `/velodyne_points`, `/novatel/oem7/*`, `/can/*`, `/encoder/*`,
-  `/localizacao/*`, os objetos e obstáculos do G04, `/g06/*` (sem a imagem anotada) e as TF.
+- O gravador guarda a câmara, `/novatel/oem7/*`, `/can/*`, `/encoder/*`, `/localizacao/*`,
+  `/g06/*` (sem a imagem anotada) e as TF. Do LiDAR guarda só os pacotes do sensor
+  (`/velodyne_packets`, ~3 GB por hora): a nuvem (~23 GB por hora) e os `/g04/*` refazem-se deles.
+  Ao reproduzir, o `velodyne_nuvem` e o G04 arrancam com o perfil `reproduzir`.
 - A ligação aos sensores está no `.env`: `OEM7_*` (recetor), `CAN_*` (CAN e ângulo de direção,
   calibrados pelo G7), `ENCODER_*`, `VELODYNE_IP` e `ROTA`.
 - Num bag só com os sensores do G7 (sem `/localizacao/*`), o ESKF corre ao lado:
-  `docker compose up localizacao` noutro terminal. Num bag só com o LiDAR (como os do G04):
-  `TOPICOS=/velodyne_points` no `.env` e `docker compose up lidar carro` noutro terminal.
+  `docker compose up localizacao` noutro terminal. No bag do G04 (só o LiDAR, com uma pose
+  provisória no `/tf_static`): `TOPICOS=/velodyne_packets` no `.env` e `docker compose up carro`
+  noutro terminal, para a pose do URDF comum.
 - A aplicação fora de linha (`python -m percecao`, sem ROS) também lê do bag a navegação do G7,
-  a marcha-atrás, o pisca e o que o G04 publicou (`/g04/classificacao` e `/g04/obstaculos`). Um
-  bag só com o `/velodyne_points` precisa do G04 a correr, ou seja, do caminho com ROS acima.
+  a marcha-atrás e o pisca. Do LiDAR usa os `/g04/*`, se o bag os tiver; senão corre o G04 sobre
+  os pacotes (ou a nuvem) com `percecao/lidar_g04.py`, uma vez, e guarda o resultado ao lado da
+  cache do vídeo.
 
 ## Como correr
 
@@ -549,11 +622,11 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 | `src/va_planeamento/` | grelha local e A* comuns a todos os grupos (sem alterações) |
 | `src/va_g07/`, `docker/g07/` | do **G7** (GNSS/INS, CAN, encoder, ESKF 3D, rota): pacote e scripts dos sensores |
 | `src/lidar_traseiro/` | do **G04** (Velodyne VLP-16): segmentação do solo e classificação de objetos |
-| `percecao/` | núcleo de processamento e aplicação fora de linha; parte 2 em `fusao_lidar.py`, `estacionamento.py`, `manobras.py`, `localizacao.py`, `mapa.py` e `desenho_nav.py` |
+| `percecao/` | núcleo de processamento e aplicação fora de linha; parte 2 em `fusao_lidar.py`, `estacionamento.py`, `manobras.py`, `localizacao.py`, `mapa.py` e `desenho_nav.py`; o G04 sem ROS em `lidar_g04.py` e `velodyne.py` (pacotes do VLP-16) |
 | `main.py` | ponto de entrada da aplicação fora de linha |
 | `modelos/` | modelos de sinais treinados pelo grupo (Git LFS); os YOLO base descarregam-se automaticamente |
 | `treino/` | treino dos modelos de sinais |
-| `tools/` | conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
+| `tools/` | resultados do G04 sem ROS num bag (`lidar_g04_offline.py`), conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
 | `va_datasets/` | desenhos dos sinais portugueses (com créditos) e métricas dos treinos; GTSRB, GTSDB e Argoverse descarregam-se com `treino/dados_sinais.py` e `tools/descarregar_argoverse.py` |
 | `entrega/` | documentos da Parte 1: plano de projeto, relatório e apresentação |
 | `docs/img/` | figuras do README |
@@ -574,12 +647,17 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
   (na volta 5, entre os 260 e os 340 s), ficando desconhecida. A do G7 substitui-a sempre que chega.
 - **Parte 2:** ainda não há uma gravação com os três sensores ao mesmo tempo (a volta 5 da câmara
   e as gravações do G7 são voltas diferentes). A fusão com o LiDAR está testada com dados
-  sintéticos, a velocidade e o percurso com as gravações do G7 (sem câmara) e o estacionamento e
-  as manobras com a volta 5 (só a câmara); a validação conjunta fica para a primeira volta com os
-  três (`--profile sensor --profile gnss --profile lidar --profile gravar`).
-- A câmara só vê o chão a partir de ~2,2 m do para-choques: mais perto, o assistente de
-  estacionamento conta com a memória (odometria) e com o LiDAR. Os carros de série usam ultrassons
-  nesse último metro.
+  sintéticos e com o bag do G04 de 19/11 (só o LiDAR, sem câmara), a velocidade e o percurso com as
+  gravações do G7 (sem câmara) e o estacionamento e as manobras com a volta 5 (só a câmara); a
+  validação conjunta fica para a primeira volta com os três
+  (`--profile sensor --profile gnss --profile lidar --profile gravar`).
+- A câmara e o LiDAR só veem o chão a partir de ~2,2 m do para-choques: mais perto, o assistente
+  de estacionamento conta com a memória (odometria) para os obstáculos baixos; os altos o LiDAR
+  continua a ver. Os carros de série usam ultrassons nesses últimos metros.
+- O G04 classifica peões e veículos só pelas dimensões. Os postes altos já não passam por peões
+  (topo acima de 2,2 m), e com a câmara um "peão" que o YOLO não vê passa a obstáculo. Só com o
+  LiDAR (fora do campo da câmara ou de noite), um pilarete com a altura de uma pessoa continua a
+  passar por peão.
 - A posição da câmara (`CAM_X`), a do para-choques (`x_para_choques`, −1,70 m) e a largura do carro
   devem ser medidas no carro.
 - Na volta 5 não havia volante nem velocidade verdadeira: o ângulo das rodas veio da rotação vista

@@ -49,6 +49,8 @@ def validar(p):
             return f'Limite minor invalido: {pre}.'
         if not p['roi_z_min'] <= p[f'{pre}_z_max_min'] <= p['roi_z_max']:
             return f'Altura do topo fora da ROI: {pre}.'
+        if p.get(f'{pre}_z_topo_max', np.inf) < p[f'{pre}_z_max_min']:
+            return f'Topo maximo abaixo do minimo: {pre}.'
     if p['peao_major_max'] >= p['veic_major_min']:
         return 'Os intervalos major de peao e veiculo nao devem sobrepor-se.'
     if p['diagnostico_cada'] < 0:
@@ -101,7 +103,8 @@ def classificar_grupo(c, cen, p):
     h = z_max - z_min
     # Rejeitar pela altura antes de calcular a caixa orientada.
     candidatas = [(classe, pre) for classe, pre in PREFIXOS.items()
-                  if p[f'{pre}_h_min'] <= h <= p[f'{pre}_h_max'] and z_max >= p[f'{pre}_z_max_min']]
+                  if p[f'{pre}_h_min'] <= h <= p[f'{pre}_h_max'] and z_max >= p[f'{pre}_z_max_min']
+                  and z_max <= p.get(f'{pre}_z_topo_max', np.inf)]
     if not candidatas:
         return None
 

@@ -171,8 +171,8 @@ class AnaliseSeguranca:
         # objetos que só o LiDAR vê (seguimento e velocidade em fusao_lidar.py)
         for k, o in enumerate((res.get("lidar") or {}).get("so_lidar", [])):
             X, Y = o["X"], o["Y"]
-            if not (0 < X <= p["dist_max"]):
-                continue
+            if not (0 < X <= p["dist_max"]) or o["classe"] not in ("peao", "veiculo"):
+                continue                  # obstáculos (postes...) são do estacionamento
             faixa = self._faixa(X, Y, esq, dir_, g)
             mov = self._movimento(v_ego, o.get("vrel"))
             ttc = o.get("ttc", INF)

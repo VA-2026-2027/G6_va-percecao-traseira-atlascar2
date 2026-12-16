@@ -45,7 +45,17 @@ services:
       /atlascar2/camera_tras/camera_info /tf /tf_static
       /localizacao/eskf3d /localizacao/eskf3d/odom /can/steering_angle
       /novatel/oem7/inspva /novatel/oem7/fix
-      /velodyne_points /g04/classificacao /g04/classificacao_markers /g04/obstaculos}
+      /velodyne_packets}
+
+  velodyne_nuvem:             # pacotes do bag -> /velodyne_points; o G04 refaz os /g04/*
+    <<: *ros
+    profiles: [reproduzir]
+    command: ros2 launch velodyne_pointcloud velodyne_transform_node-VLP16-launch.py
+
+  lidar:
+    <<: *ros
+    profiles: [reproduzir]
+    command: ros2 launch lidar_traseiro lidar.launch.py
 
   percecao:
     <<: *ros
@@ -67,7 +77,7 @@ services:
     command: >
       bash -c 'exec ros2 bag record -s mcap
       -o /data/${GRUPO:-g06}_atlascar2_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
-      -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_points|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|g04/(classificacao|classificacao_markers|obstaculos)|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
+      -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_packets|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
 
   foxglove:
     <<: *ros

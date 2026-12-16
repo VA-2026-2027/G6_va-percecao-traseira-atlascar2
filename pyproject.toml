@@ -18,7 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 # a aplicação off-line completa (player, gráficos, rosbag sem ROS, 3D)
 app = ["matplotlib>=3.8", "PySide6>=6.6", "mcap>=1.1", "mcap-ros2-support>=0.5", "open3d>=0.18",
-       "imageio-ffmpeg>=0.5"]
+       "imageio-ffmpeg>=0.5", "scipy>=1.10", "pyyaml>=6"]
 
 [project.scripts]
 va-percecao = "percecao.__main__:main"

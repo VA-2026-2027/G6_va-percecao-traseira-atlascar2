@@ -404,3 +404,241 @@ def test_fonte_le_lidar_marcha_e_pisca_do_bag(tmp_path):
         _entregar_lidar(p, fonte.lidar_em(k), ja)
     assert [c for c in p.chamadas if c[0] == "obj"] == [("obj", t) for t in (0.05, 0.25, 0.45, 0.65, 0.85)]
     fonte.fechar()
+
+
+# ------------------------------------------------------------------ zona cega do LiDAR (bag do G04)
+def _tf_velodyne_do_urdf():
+    from percecao.lidar_g04 import tf_velodyne
+    return tf_velodyne()
+
+
+def test_estacionamento_pose_do_lidar_igual_ao_urdf():
+    from percecao.estacionamento import PARAMS, _rpy_para_matriz
+    R, t = _tf_velodyne_do_urdf()
+    assert np.allclose(PARAMS["lidar_xyz"], t, atol=1e-6)
+    assert np.allclose(_rpy_para_matriz(*PARAMS["lidar_rpy"]), R, atol=1e-9)
+
+
+def test_estacionamento_lidar_nao_ve_obstaculo_baixo_junto_ao_para_choques():
+    est = Estacionamento()
+    atras = lambda d: np.array([[X_PARA_CHOQUES - d, 0.0]])
+    assert not est._visivel(atras(1.0), 1)[0]          # 1 m: abaixo do campo do VLP-16
+    assert est._visivel(atras(3.0), 1)[0]              # 3 m: já se vê
+
+
+def test_estacionamento_guarda_o_pilarete_que_entra_na_zona_cega():
+    """O carro recua 1 m/s para um pilarete de 0,3 m: o LiDAR vê-o enquanto está no campo do
+    VLP-16 (até ~1,8 m do para-choques) e depois não; a memória guarda-o."""
+    est = Estacionamento()
+    d0, r, vistos = 4.0, None, []
+    for k in range(31):                                  # 3 s: acaba a 1,0 m
+        t = k / 10.0
+        d = d0 - 1.0 * t
+        xy = np.array([[X_PARA_CHOQUES - d, 0.0]])
+        visto = bool(est._visivel(xy, 1, np.array([0.3]))[0])
+        vistos.append(visto)
+        r = est.atualizar(t, {"veic": {"bb": []}, "duas_rodas": {}, "peoes": {}}, G, (H, W), v=-1.0,
+                          direcao=0.0, marcha_atras=True, lidar_xy=xy if visto else np.zeros((0, 2)),
+                          lidar_z=np.array([0.3]) if visto else np.zeros(0))
+    assert vistos[0] and not vistos[-1]
+    assert r["setores"]["centro"]["d"] is not None and abs(r["setores"]["centro"]["d"] - 1.0) < 0.1
+    assert r["setores"]["centro"]["estimado"]
+
+
+def test_fusao_nuvem_sem_o_que_passa_por_cima_do_carro():
+    f = FusaoLidar()
+    f.nuvem(0.0, np.array([[-3.0, 0.0, 0.5], [-3.0, 1.0, 2.6]]))   # pilarete e um ramo
+    out = f.associar({"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}}, G, 0.0)
+    assert len(out["nuvem_xy"]) == 1 and out["nuvem_xy"][0, 1] == 0.0
+
+
+def test_estacionamento_esquece_objeto_alto_que_saiu_e_guarda_o_baixo():
+    """Ambos a 1,2 m do para-choques e depois desaparecem: o alto (1,5 m) o LiDAR veria se
+    lá estivesse -> sai; o baixo (0,3 m) está na zona cega -> fica (estimado)."""
+    est = Estacionamento()
+    vazio = {"veic": {"bb": []}, "duas_rodas": {}, "peoes": {}}
+    alto, baixo = [X_PARA_CHOQUES - 1.2, 0.0], [X_PARA_CHOQUES - 1.2, -0.6]
+    est.atualizar(0.0, vazio, G, (H, W), v=0.0, marcha_atras=True,
+                  lidar_xy=np.array([alto, baixo]), lidar_z=np.array([1.5, 0.3]))
+    for k in range(1, 6):
+        r = est.atualizar(k / 10.0, vazio, G, (H, W), v=0.0, marcha_atras=True,
+                          lidar_xy=np.zeros((0, 2)), lidar_z=np.zeros(0))
+    assert r["setores"]["centro"]["d"] is None
+    assert r["setores"]["direita"]["d"] is not None
+
+
+def test_estacionamento_sem_sinal_da_marcha_desliga_a_andar_para_a_frente():
+    est = Estacionamento()
+    vazio = {"veic": {"bb": []}, "duas_rodas": {}, "peoes": {}}
+    for k in range(10):                                   # recua 1 s
+        r = est.atualizar(k / 10.0, vazio, G, (H, W), v=-1.0)
+    assert r["ativo"]
+    for k in range(10, 30):                               # 2 s em frente a 1 m/s: ainda ligado
+        r = est.atualizar(k / 10.0, vazio, G, (H, W), v=1.0)
+    assert r["ativo"]
+    for k in range(30, 45):                               # passa dos 3 m
+        r = est.atualizar(k / 10.0, vazio, G, (H, W), v=1.0)
+    assert not r["ativo"]
+
+
+# ------------------------------------------------------------------ postes que o G04 dá como peões
+def _poste(t, f, camara=True, caixa_pessoa=False):
+    """Um "peão" do G04 a 6 m atrás da câmara, no corredor; a câmara vê-o (ou não) como pessoa."""
+    f.objetos(t, ler_objetos_g04({"objetos": [_obj_lidar(CAM_X - 6.0, 0.0, "peao", 0.3, 0.3)]}))
+    bb = [_caixa(6.0, 0.0, larg=0.5, alt=300)] if caixa_pessoa else []
+    res = {"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": bb}, "linhas": None,
+           "ego": {"v": 0.0, "fonte": "externa"}}
+    return res, f.associar(res, G, t, v_ego=0.0, camara=camara)
+
+
+def test_fusao_peao_do_lidar_que_a_camara_nao_ve_passa_a_obstaculo():
+    f, seg = FusaoLidar(), AnaliseSeguranca(linhas_params=LPAR)
+    classes, alertas = [], []
+    for k in range(15):
+        res, out = _poste(k / 15.0, f)
+        seg.analisar((H, W), res, k / 15.0)
+        classes.append(out["so_lidar"][0]["classe"])
+        alertas.append(any("PEAO" in a for _, a in res["seg"]["alertas"]))
+    assert classes[0] == "peao" and classes[-1] == "obstaculo"
+    assert not alertas[-1]
+
+
+def test_fusao_sem_camara_o_peao_do_lidar_fica_peao():
+    f = FusaoLidar()
+    for k in range(15):
+        _, out = _poste(k / 15.0, f, camara=False)
+    assert out["so_lidar"][0]["classe"] == "peao"
+
+
+def test_fusao_peao_que_a_camara_volta_a_ver_deixa_de_ser_poste():
+    """Uma pessoa que o YOLO falhou 0,7 s e depois viu: quando volta a ficar só no LiDAR, é peão."""
+    f = FusaoLidar()
+    for k in range(10):
+        _, out = _poste(k / 15.0, f)
+    assert out["so_lidar"][0]["classe"] == "obstaculo"
+    _poste(10 / 15.0, f, caixa_pessoa=True)
+    _, out = _poste(11 / 15.0, f)
+    assert out["so_lidar"][0]["classe"] == "peao"
+
+
+def test_fusao_peao_que_a_camara_ve_fica_com_a_camara():
+    f = FusaoLidar()
+    for k in range(15):
+        res, out = _poste(k / 15.0, f, caixa_pessoa=True)
+    assert out["so_lidar"] == [] and res["peoes"]["confirmado"][0] is True
+
+
+def test_g04_poste_com_altura_de_pessoa_mas_topo_alto_nao_e_peao():
+    """Poste de 0,3 m de lado cuja base a remoção do solo cortou: 1,8 m de altura medida (como uma
+    pessoa) mas o topo a 2,8 m. Uma pessoa de 1,75 m continua a ser peão."""
+    import pytest
+    pytest.importorskip("scipy")
+    from percecao.lidar_g04 import parametros_g04, _importar_g04
+    _, cls = _importar_g04()
+    p = parametros_g04()[1]
+    g = np.random.default_rng(0)
+    coluna = lambda z0, z1: np.column_stack([g.uniform(-6.15, -5.85, 300), g.uniform(-0.15, 0.15, 300),
+                                             g.uniform(z0, z1, 300)]).astype(np.float32)
+    for c, esperado in ((coluna(1.0, 2.8), None), (coluna(0.05, 1.75), "peao")):
+        det = cls.classificar_grupo(c, c.mean(axis=0, dtype=np.float64), p)
+        assert (det and det["classe"]) == esperado
+
+
+# ------------------------------------------------------------------ pacotes do Velodyne (sem ROS)
+def _pacotes_vlp16(cena, n_pacotes=75, voltas=1):
+    """Pacotes VLP-16 sintéticos (1206 bytes) de 'voltas' voltas: cena(origem (N, 3), direção
+    (N, 3)) -> distância (N,) em m (0 = sem retorno), no referencial velodyne. O azimute avança
+    0,4° por bloco, como a 600 rpm."""
+    from percecao.velodyne import DESLOC_V, ELEVACAO, T_BLOCO, T_DISPARO, T_LASER
+    el = np.radians(ELEVACAO)
+    pacotes = []
+    for k in range(n_pacotes * voltas):
+        buf = bytearray()
+        for b in range(12):
+            az = ((k * 12 + b) * 40) % 36000
+            buf += bytes([0xFF, 0xEE]) + int(az).to_bytes(2, "little")
+            for disparo in range(2):
+                rot = np.radians(((az + 40 * (np.arange(16) * T_LASER + disparo * T_DISPARO) / T_BLOCO) % 36000) * 0.01)
+                u = np.column_stack([np.cos(el) * np.cos(rot), -np.cos(el) * np.sin(rot), np.sin(el)])
+                n = np.column_stack([-np.sin(el) * np.cos(rot), np.sin(el) * np.sin(rot), np.cos(el)])
+                d = cena(DESLOC_V[:, None] * n, u)
+                for di in d:
+                    buf += int(round(di / 0.002)).to_bytes(2, "little") + bytes([100])
+        buf += bytes(6)
+        pacotes.append(bytes(buf))
+    return pacotes
+
+
+def test_velodyne_descodifica_os_pacotes():
+    from percecao.velodyne import descodificar
+    paredes = lambda o, u: np.where(np.abs(u[:, 2]) < 0.2, 10.0, 0.0)   # só os lasers de ±1..11°
+    xyz, anel = descodificar(_pacotes_vlp16(paredes))
+    assert len(xyz) == 75 * 12 * 2 * 12 and set(anel) == set(range(2, 14))
+    assert np.allclose(np.linalg.norm(xyz, axis=1), 10.0, atol=0.02)        # a 10 m em toda a volta
+    el = np.degrees(np.arcsin(xyz[:, 2] / np.linalg.norm(xyz, axis=1)))
+    assert np.allclose(el, np.array([-11, -9, -7, -5, -3, -1, 1, 3, 5, 7, 9, 11])[anel - 2], atol=0.1)
+    az = np.degrees(np.arctan2(-xyz[:, 1], xyz[:, 0])) % 360
+    assert az.max() - az.min() > 359                                        # a volta toda
+
+
+def test_fonte_corre_o_g04_sobre_os_pacotes_do_bag(tmp_path):
+    """Bag só com câmara e /velodyne_packets (sem /g04/*): a aplicação corre o G04 e encontra
+    o carro estacionado 5,5 a 10 m atrás."""
+    import pytest
+    pytest.importorskip("mcap_ros2")
+    pytest.importorskip("scipy")
+    from mcap_ros2.writer import Writer
+
+    from percecao.fontes import Fonte
+    from percecao.lidar_g04 import tf_velodyne
+    R, t = tf_velodyne()
+    caixa = np.array([[-10.0, -0.9, 0.3], [-5.5, 0.9, 1.5]])
+
+    def cena(o, u):                       # chão (z = 0) e a caixa, no base_footprint
+        o = o @ R.T + t
+        u = u @ R.T
+        with np.errstate(divide="ignore", invalid="ignore"):
+            d_chao = np.where(u[:, 2] < -1e-6, -o[:, 2] / u[:, 2], np.inf)
+            t0 = (caixa[0] - o) / u
+            t1 = (caixa[1] - o) / u
+        tn = np.nanmax(np.minimum(t0, t1), axis=1)
+        tf = np.nanmin(np.maximum(t0, t1), axis=1)
+        d_caixa = np.where((tf >= tn) & (tn > 0), tn, np.inf)
+        d = np.minimum(d_chao, d_caixa)
+        return np.where(d < 100, d, 0.0)
+
+    pac = _pacotes_vlp16(cena, voltas=1)
+    defs = dict(_DEF)
+    defs["velodyne_msgs/msg/VelodyneScan"] = (
+        "std_msgs/Header header\nVelodynePacket[] packets\n" + _HDR
+        + "\n================================================================================\n"
+        "MSG: velodyne_msgs/VelodynePacket\nbuiltin_interfaces/Time stamp\nuint8[1206] data\n")
+    jpg = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))[1].tobytes()
+    bag = str(tmp_path / "v.mcap")
+    with open(bag, "wb") as f:
+        w = Writer(f)
+        sch = {k: w.register_msgdef(k, v) for k, v in defs.items()
+               if k in ("sensor_msgs/msg/CompressedImage", "velodyne_msgs/msg/VelodyneScan")}
+        ns = lambda s: int(1_000_000_000 + s * 1e9)
+        hdr = lambda s: {"stamp": {"sec": int(s), "nanosec": int((s % 1) * 1e9)}, "frame_id": "velodyne"}
+        for k in range(6):
+            s = k * 0.1
+            w.write_message("/atlascar2/camera_tras/image_raw/compressed", sch["sensor_msgs/msg/CompressedImage"],
+                            {"header": hdr(s), "format": "jpeg", "data": jpg}, log_time=ns(s), publish_time=ns(s))
+        for k in range(3):
+            s = k * 0.2 + 0.05
+            w.write_message("/velodyne_packets", sch["velodyne_msgs/msg/VelodyneScan"],
+                            {"header": hdr(s), "packets": [{"stamp": hdr(s)["stamp"], "data": p} for p in pac]},
+                            log_time=ns(s), publish_time=ns(s))
+        w.finish()
+    fonte = Fonte(bag, avi_cache=str(tmp_path / "v.avi"))
+    l = fonte.lidar_em(3)
+    assert l["objetos"][0] == 1 and abs(l["objetos"][1] - 0.25) < 1e-6
+    import json
+    objs = json.loads(l["objetos"][2])["objetos"]
+    assert [o["classe"] for o in objs] == ["veiculo"]
+    # o LiDAR vê a face virada para nós e parte do tejadilho: a caixa começa nos -5,5 m
+    assert -7.75 < objs[0]["centro_caixa"][0] < -5.5 and abs(objs[0]["centro_caixa"][1]) < 0.2
+    nuv = l["nuvem"][2]
+    assert len(nuv) and (nuv[:, 0] < -5.4).all()           # obstáculos = a frente da caixa
+    fonte.fechar()

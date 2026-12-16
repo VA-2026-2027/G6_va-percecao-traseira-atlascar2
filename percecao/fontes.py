@@ -15,6 +15,7 @@ ler_imagem/gravar_imagem: o cv2.imread/imwrite do Windows falha em caminhos com
 acentos (ex. "5º ano"); estas versões funcionam com qualquer caminho.
 """
 import glob
+import json
 import os
 
 import cv2
@@ -210,7 +211,7 @@ TOPICO_MARCHA, TOPICO_PISCA = "/atlascar2/marcha_atras", "/atlascar2/pisca"
 PISCA_COD = {"esquerda": 1.0, "direita": -1.0}
 NAV_FICHEIROS = ("velocidade", "pose", "direcao", "marcha", "pisca")
 TOPICO_LIDAR_OBJ, TOPICO_LIDAR_NUVEM = "/g04/classificacao", "/g04/obstaculos"
-VERSAO_EXTRAS = 2       # sobe quando os extras mudam: as caches antigas refazem-se sozinhas
+VERSAO_EXTRAS = 3       # sobe quando os extras mudam: as caches antigas refazem-se sozinhas
 
 
 def xyz_de_pointcloud2(d):
@@ -236,18 +237,20 @@ def xyz_de_pointcloud2(d):
 
 
 def _lidar_do_mcap(mcap_path):
-    """O que o G04 publicou no bag: dict(obj_t, obj_json, nuvem_t, nuvem_idx, nuvem_xyz), ou
-    None. Instantes = log_time (os mesmos das imagens). A nuvem fica toda junta (nuvem_xyz)
-    e nuvem_idx[i]:nuvem_idx[i+1] são os pontos da mensagem i."""
+    """O LiDAR do G04: dict(obj_t, obj_json, nuvem_t, nuvem_idx, nuvem_xyz), ou None.
+    Se o bag tem os /g04/* (o que os nós deles publicaram ao vivo), usa-os; senão, e se tem o
+    Velodyne (/velodyne_packets ou /velodyne_points), corre o G04 aqui (lidar_g04.py), com os
+    parâmetros atuais. Instantes = log_time (os mesmos das imagens). A nuvem fica toda junta
+    (nuvem_xyz) e nuvem_idx[i]:nuvem_idx[i+1] são os pontos da mensagem i."""
     from mcap.reader import make_reader
     from mcap_ros2.decoder import DecoderFactory
     with open(mcap_path, "rb") as f:
         r = make_reader(f, decoder_factories=[DecoderFactory()])
         s = r.get_summary()
-        topicos = [c.topic for c in s.channels.values()
-                   if c.topic in (TOPICO_LIDAR_OBJ, TOPICO_LIDAR_NUVEM)]
+        todos = {c.topic for c in s.channels.values()}
+        topicos = [t for t in (TOPICO_LIDAR_OBJ, TOPICO_LIDAR_NUVEM) if t in todos]
         if not topicos:
-            return None
+            return _lidar_g04_do_velodyne(mcap_path, todos)
         obj_t, obj_json, nuv_t, nuv = [], [], [], []
         for _, c, m, d in r.iter_decoded_messages(topics=topicos):
             if c.topic == TOPICO_LIDAR_OBJ:
@@ -256,13 +259,32 @@ def _lidar_do_mcap(mcap_path):
             else:
                 nuv_t.append(m.log_time / 1e9)
                 nuv.append(xyz_de_pointcloud2(d))
+    return _juntar_lidar(obj_t, obj_json, nuv_t, nuv, "no bag")
+
+
+def _lidar_g04_do_velodyne(mcap_path, topicos):
+    """Corre o G04 sobre o Velodyne gravado (sem os /g04/* no bag); None se não houver."""
+    from .lidar_g04 import TOPICO, TOPICO_PACOTES, nuvens_g04
+    if TOPICO not in topicos and TOPICO_PACOTES not in topicos:
+        return None
+    print("[fontes] sem /g04/* no bag: a correr o G04 sobre o Velodyne (uma vez; fica em cache)...")
+    obj_t, obj_json, nuv_t, nuv = [], [], [], []
+    for t, obst, info, _ in nuvens_g04(mcap_path, absoluto=True):
+        obj_t.append(t)
+        obj_json.append(json.dumps(info, separators=(",", ":")))
+        nuv_t.append(t)
+        nuv.append(obst)
+    return _juntar_lidar(obj_t, obj_json, nuv_t, nuv, "calculado do Velodyne")
+
+
+def _juntar_lidar(obj_t, obj_json, nuv_t, nuv, origem):
     if not obj_t and not nuv_t:
         return None
     o = np.argsort(obj_t, kind="stable")
     k = np.argsort(nuv_t, kind="stable")
     nuv = [nuv[i] for i in k]
     idx = np.concatenate([[0], np.cumsum([len(a) for a in nuv])]).astype(np.int64)
-    print(f"[fontes] LiDAR (G04) no bag: {len(obj_t)} listas de objetos, {len(nuv_t)} nuvens")
+    print(f"[fontes] LiDAR (G04) {origem}: {len(obj_t)} listas de objetos, {len(nuv_t)} nuvens")
     return dict(obj_t=np.asarray(obj_t, float)[o], obj_json=np.asarray(obj_json, dtype=str)[o],
                 nuvem_t=np.asarray(nuv_t, float)[k], nuvem_idx=idx,
                 nuvem_xyz=np.concatenate(nuv) if nuv else np.zeros((0, 3), np.float32))

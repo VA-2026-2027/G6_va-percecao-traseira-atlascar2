@@ -10,7 +10,8 @@
 #   docker compose --profile sensor up                -> com a câmara real ligada (Linux)
 #   ... --profile gnss                                -> + GNSS/INS, CAN, encoder e ESKF 3D (G7)
 #   ... --profile lidar                               -> + Velodyne e a perceção 3D do G04
-#   ... --profile gravar                              -> grava tudo (sensores + resultados) em ./data
+#   ... --profile gravar                              -> grava os sensores e os resultados em ./data
+#                                                        (do LiDAR só os pacotes: o resto refaz-se)
 #   ... --profile foxglove                            -> foxglove_bridge (porta 8765)
 #   ... --profile rviz                                -> rviz2 (Linux, X11)
 #   docker compose --profile rgbd up camera_rgbd      -> câmara RGB-D (driver Orbbec, profundidade)
@@ -76,8 +77,9 @@ services:
       ros2 launch va_g06 simulado.launch.py
       video:=${VIDEO_SIM:-} metade:=${METADE_SIM:-}
 
-  reprodutor:                 # reproduz um bag de ./data: os sensores e o que os parceiros publicam
-    <<: *ros                  # (os resultados /g06/* são refeitos pela perceção); TOPICOS no .env
+  reprodutor:                 # reproduz um bag de ./data: os sensores e o que o G7 publica. Os
+    <<: *ros                  # resultados /g06/* e /g04/* refazem-se (perceção, velodyne_nuvem e
+                              # lidar arrancam também com este perfil); TOPICOS no .env
     profiles: [reproduzir]
     command: >
       ros2 bag play /data/${BAG:-indicar_BAG} --loop
@@ -85,7 +87,7 @@ services:
       /atlascar2/camera_tras/camera_info /tf /tf_static
       /localizacao/eskf3d /localizacao/eskf3d/odom /can/steering_angle
       /novatel/oem7/inspva /novatel/oem7/fix
-      /velodyne_points /g04/classificacao /g04/classificacao_markers /g04/obstaculos}
+      /velodyne_packets}
 
   # --- G7: GNSS/INS NovAtel SPAN-IGM, CAN do carro, encoder da roda, ESKF 3D ---
   driver:                     # recetor NovAtel (porta/IP do .env: OEM7_*)
@@ -121,12 +123,12 @@ services:
 
   velodyne_nuvem:             # pacotes -> nuvem /velodyne_points (frame velodyne, do URDF comum)
     <<: *ros
-    profiles: [lidar]
+    profiles: [lidar, reproduzir]
     command: ros2 launch velodyne_pointcloud velodyne_transform_node-VLP16-launch.py
 
   lidar:                      # G04: solo/obstáculos e classificação -> /g04/*
     <<: *ros
-    profiles: [lidar]
+    profiles: [lidar, reproduzir]
     command: ros2 launch lidar_traseiro lidar.launch.py
 
   # ----------------------------------------------------------------- processamento
@@ -145,13 +147,14 @@ services:
       --params-file /ws/install/va_g06/share/va_g06/config/params.yaml
 
   # ----------------------------------------------------------------- gravação e visualização
-  gravador:                   # um só bag com os três grupos: câmara, LiDAR, GNSS/INS, CAN, encoder,
-    <<: *ros                  # os resultados (G6, G7, G04) e as TF. Sem a imagem anotada (é desenho)
-    profiles: [gravar]        # nem as nuvens intermédias do G04 (refazem-se do /velodyne_points)
+  gravador:                   # um só bag com os três grupos: câmara, GNSS/INS, CAN, encoder, os
+    <<: *ros                  # resultados do G6 e do G7 e as TF. Do LiDAR só os pacotes do sensor
+    profiles: [gravar]        # (~3 GB/h): a nuvem (~23 GB/h) e os /g04/* refazem-se deles, no ROS e
+                              # na aplicação fora de linha. Sem a imagem anotada (é desenho)
     command: >
       bash -c 'exec ros2 bag record -s mcap
       -o /data/${GRUPO:-g06}_atlascar2_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
-      -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_points|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|g04/(classificacao|classificacao_markers|obstaculos)|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
+      -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_packets|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
 
   foxglove:
     <<: *ros
