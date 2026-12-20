@@ -25,9 +25,11 @@ import types
 import numpy as np
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # a raiz do repositório
-# a pasta src: ao lado de percecao/ no repositório; na imagem Docker é /ws/src (e /ws/projeto/percecao)
-SRC = next((s for s in (os.path.join(RAIZ, "src"), os.path.join(os.path.dirname(RAIZ), "src"))
-            if os.path.isdir(os.path.join(s, "lidar_traseiro"))), os.path.join(RAIZ, "src"))
+# a pasta src: ao lado de percecao/ no repositório; na imagem Docker é /ws/src (o percecao fica
+# instalado em dist-packages). VA_SRC no ambiente escolhe outra.
+SRC = next((s for s in (os.environ.get("VA_SRC", ""), os.path.join(RAIZ, "src"),
+                        os.path.join(os.path.dirname(RAIZ), "src"), os.path.join(os.getcwd(), "src"), "/ws/src")
+            if s and os.path.isdir(os.path.join(s, "lidar_traseiro"))), os.path.join(RAIZ, "src"))
 PASTA_G04 = os.path.join(SRC, "lidar_traseiro")
 URDF = os.path.join(SRC, "va_g06", "urdf", "atlascar2.urdf.xacro")
 PARAMS = os.path.join(PASTA_G04, "lidar_traseiro", "params.yaml")
