@@ -8,11 +8,14 @@ não estiver disponível, recai para um player simples em OpenCV.
 
 Controlos (Qt e OpenCV):
   ESPAÇO play/pausa · A/D ou ←/→ recuar/avançar · +/- velocidade ·
-  HOME/END início/fim · G guias de estacionamento · V vista de cima · Q/ESC sair.
+  HOME/END início/fim · G guias de estacionamento · V vista de cima · M mapa da volta ·
+  Q/ESC sair. Com GNSS, o mapa da volta aparece sozinho quando o vídeo chega ao fim.
 
 Como as deteções já estão calculadas, recuar/saltar é instantâneo.
 """
-from . import desenho
+import time
+
+from . import desenho, mapa
 
 
 def reproduzir(fonte, resultados, stats=None, fps=15.0, ttc_risco=1.0, estacionamento=False,
@@ -37,6 +40,7 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
     if not fps or fps <= 0:
         fps = 15.0
     n = len(resultados)
+    traj = mapa.do_resultado(resultados)
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
@@ -50,6 +54,8 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             self.vel = 1.0
             self._sync = False
             self._ultimo_rgb = None
+            self._rgb_mapa = None
+            self.no_mapa = False
 
             # --- vídeo ---
             self.lbl = QtWidgets.QLabel(alignment=QtCore.Qt.AlignCenter)
@@ -85,6 +91,9 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             self.chkGuias = _check("Guias estacionamento (G)", opc["estacionamento"], self._camadas)
             self.chkVista = _check("Vista de cima (V)", opc["vista_cima"], self._camadas)
 
+            self.btMapa = _botao("🗺", "Mapa da volta (M)", self.ver_mapa)
+            self.btMapa.setVisible(traj is not None)
+
             # --- layout ---
             barra = QtWidgets.QHBoxLayout()
             for b in (self.btIni, self.btRec, self.btPlay, self.btAva, self.btFim):
@@ -98,6 +107,7 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             barra.addSpacing(8)
             barra.addWidget(self.chkGuias)
             barra.addWidget(self.chkVista)
+            barra.addWidget(self.btMapa)
 
             estado = QtWidgets.QHBoxLayout()
             estado.addWidget(self.lblInfo)
@@ -124,7 +134,20 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             self.render()
 
         # ---- render ----
+        def ver_mapa(self):
+            """Mostra o mapa da volta no lugar do vídeo; outra vez, volta ao vídeo."""
+            if self.playing:
+                self.play_pausa()
+            if self.no_mapa or traj is None:
+                self.render()
+                return
+            if self._rgb_mapa is None:
+                self._rgb_mapa = cv2.cvtColor(mapa.quadro(traj), cv2.COLOR_BGR2RGB)
+            self.no_mapa, self._ultimo_rgb = True, self._rgb_mapa
+            self._mostrar()
+
         def render(self):
+            self.no_mapa = False
             self.k = max(0, min(self.k, n - 1))
             frame = fonte.ler(self.k)
             if frame is not None:
@@ -190,6 +213,7 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             if self.playing:
                 if self.k >= n - 1:
                     self.k = 0
+                self._t_tick, self._saldo = time.monotonic(), 0.0
                 self.timer.start(self._intervalo())
             else:
                 self.timer.stop()
@@ -200,8 +224,18 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
         def _tick(self):
             if self.k >= n - 1:
                 self.play_pausa()
+                if traj is not None:                      # fim da volta: o mapa
+                    self.ver_mapa()
                 return
-            self.k += 1
+            # pelo relógio: se desenhar demorar mais do que uma imagem, salta-se (não fica em câmara lenta)
+            agora = time.monotonic()
+            self._saldo = min(self._saldo + (agora - self._t_tick) * fps * self.vel, 8.0)
+            self._t_tick = agora
+            salto = int(self._saldo)
+            if salto < 1:
+                return
+            self._saldo -= salto
+            self.k = min(self.k + salto, n - 1)
             self.render()
 
         def passo(self, d):
@@ -260,6 +294,8 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
                 self.chkGuias.toggle()
             elif e.key() == K.Key_V:
                 self.chkVista.toggle()
+            elif e.key() == K.Key_M:
+                self.ver_mapa()
             elif e.key() in (K.Key_Q, K.Key_Escape):
                 self.close()
             else:
@@ -326,7 +362,9 @@ def _reproduzir_cv2(fonte, resultados, stats, fps, opc):
     win = "Percecao - player (ESPACO play | a/d frame | +/- veloc | q sair)"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win, min(fonte.largura, 1280), min(fonte.altura, 720))
-    est = {"k": 0, "play": False, "vel": 1.0}
+    est = {"k": 0, "play": False, "vel": 1.0, "mapa": False}
+    traj = mapa.do_resultado(resultados)
+    img_mapa = mapa.quadro(traj) if traj is not None else None
 
     def on_tb(v):
         est["k"] = max(0, min(v, n - 1))
@@ -334,7 +372,9 @@ def _reproduzir_cv2(fonte, resultados, stats, fps, opc):
 
     while True:
         k = est["k"]
-        frame = fonte.ler(k)
+        frame = None if est["mapa"] else fonte.ler(k)
+        if est["mapa"]:
+            cv2.imshow(win, img_mapa)
         if frame is not None:
             out = desenho.desenhar(frame, resultados[k], **opc)
             cv2.imshow(win, out)
@@ -344,6 +384,10 @@ def _reproduzir_cv2(fonte, resultados, stats, fps, opc):
         tecla = cv2.waitKey(espera) & 0xFF
         if tecla == ord("q") or cv2.getWindowProperty(win, cv2.WND_PROP_VISIBLE) < 1:
             break
+        if tecla == ord("m") and img_mapa is not None:
+            est["mapa"], est["play"] = not est["mapa"], False
+        elif tecla != 255:
+            est["mapa"] = False
         if tecla == ord(" "):
             est["play"] = not est["play"]
         elif tecla in (ord("d"), 83):
@@ -361,5 +405,6 @@ def _reproduzir_cv2(fonte, resultados, stats, fps, opc):
         elif est["play"]:
             est["k"] = k + 1
         if est["k"] >= n:
-            est["play"] = False; est["k"] = n - 1
+            est["k"], est["mapa"] = n - 1, est["play"] and img_mapa is not None    # fim: o mapa
+            est["play"] = False
     cv2.destroyWindow(win)

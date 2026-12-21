@@ -19,3 +19,22 @@ jobs:
         run: docker compose build
       - name: Testes (pytest dentro do contentor)
         run: docker compose run --rm planeador python3 -m pytest -q /ws/src
+      # os testes não arrancam nós: aqui a câmara simulada e a perceção correm mesmo, com os
+      # comandos do compose e o .env do repositório, até processarem imagens
+      - name: Arranque dos nós (câmara simulada -> perceção)
+        run: |
+          docker compose --profile simulado up -d simulador percecao
+          for i in $(seq 36); do
+            docker compose logs percecao 2>&1 | grep -q "fps processadas" && ok=1 && break
+            sleep 5
+          done
+          docker compose --profile simulado logs --tail 60 simulador percecao
+          docker compose --profile simulado down
+          test "$ok" = 1
+      - name: URDF comum com as poses do .env
+        run: |
+          docker compose --profile urdf up -d carro
+          sleep 8
+          docker compose --profile urdf logs carro
+          docker compose --profile urdf ps --status running carro | grep -q carro
+          docker compose --profile urdf down

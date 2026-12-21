@@ -21,6 +21,9 @@ import os
 import cv2
 import numpy as np
 
+from . import montagem
+from .sincronizacao import LATENCIA_CAMARA
+
 
 # ------------------------- imagens (caminhos com acentos) -------------------------
 def ler_imagem(caminho, flags=cv2.IMREAD_COLOR):
@@ -46,6 +49,9 @@ def encontrar_mcap(fonte):
         return fonte
     if os.path.isdir(fonte):
         achados = sorted(glob.glob(os.path.join(fonte, "*.mcap")))
+        if len(achados) > 1:
+            print(f"AVISO: o bag tem {len(achados)} ficheiros .mcap; só se lê o primeiro "
+                  f"({os.path.basename(achados[0])}). Para os outros, indicar o ficheiro")
         if achados:
             return achados[0]
     return None
@@ -112,6 +118,13 @@ def _decimar(ts, periodo=PERIODO_NAV):
     return manter
 
 
+def _topicos_com_mensagens(s):
+    """Tópicos do bag com pelo menos uma mensagem. Um nó que corre sem publicar deixa o tópico
+    no bag, vazio (e fora das contagens): na volta de 21/12 o ESKF do G7, sem o encoder."""
+    n = s.statistics.channel_message_counts if s.statistics else None
+    return {c.topic for cid, c in s.channels.items() if n is None or n.get(cid, 0) > 0}
+
+
 def _navegacao_do_mcap(mcap_path):
     """dict com 'velocidade' (t, v), 'pose' (t, lat, lon, rumo ENU) e 'direcao' (t, rad),
     cada um um array ou None, do que o bag tiver."""
@@ -120,17 +133,17 @@ def _navegacao_do_mcap(mcap_path):
     from mcap.reader import make_reader
     from mcap_ros2.decoder import DecoderFactory
 
-    from .localizacao import rumo_de_azimute, velocidade_longitudinal, yaw_de_quaternion
+    from .localizacao import NavegacaoINS, yaw_de_quaternion
     with open(mcap_path, "rb") as f:
         r = make_reader(f, decoder_factories=[DecoderFactory()])
         s = r.get_summary()
         sch = {sid: x.name for sid, x in s.schemas.items()}
-        n_msgs = s.statistics.channel_message_counts if s.statistics else {}
-        canais = {c.topic: sch.get(c.schema_id, "") for cid, c in s.channels.items()
-                  if n_msgs.get(cid, 1) > 0}
+        com_msgs = _topicos_com_mensagens(s)
+        canais = {c.topic: sch.get(c.schema_id, "") for c in s.channels.values() if c.topic in com_msgs}
         tem = canais.__contains__
         vel, pose, dirc, marcha, pisca = [], [], [], [], []
         fix_eskf = []
+        ins, t_ins = NavegacaoINS(), -1e18
         topicos = [t for t in ("/localizacao/eskf3d/odom", "/localizacao/eskf3d",
                                "/novatel/oem7/inspva", "/can/steering_angle") if tem(t)]
         extra = [t for t in (TOPICO_MARCHA, TOPICO_PISCA) if tem(t)]
@@ -145,6 +158,8 @@ def _navegacao_do_mcap(mcap_path):
                 return {}
             topicos = [outro]
         usa_eskf = tem("/localizacao/eskf3d/odom")
+        if tem("/novatel/oem7/inspva") and not usa_eskf:
+            topicos += [t for t in TOPICOS_INS if tem(t)]
         for _, c, m, d in r.iter_decoded_messages(topics=topicos + extra):
             t, tp = m.log_time / 1e9, c.topic
             if tp == TOPICO_MARCHA:
@@ -156,12 +171,18 @@ def _navegacao_do_mcap(mcap_path):
             elif tp == "/localizacao/eskf3d":
                 fix_eskf.append((t, float(d.latitude), float(d.longitude)))
             elif tp == "/novatel/oem7/inspva":
-                if d.status.status not in (3, 6, 7) or (abs(d.latitude) < 1e-6 and abs(d.longitude) < 1e-6):
+                if usa_eskf or t - t_ins < 0.999 * PERIODO_NAV:
                     continue
-                rumo = rumo_de_azimute(float(d.azimuth))
-                if not usa_eskf:
-                    vel.append((t, velocidade_longitudinal(d.north_velocity, d.east_velocity, rumo)))
-                    pose.append((t, float(d.latitude), float(d.longitude), rumo))
+                t_ins = t
+                ins.inspva(t, d.status.status, d.latitude, d.longitude, d.azimuth,
+                           d.north_velocity, d.east_velocity)
+                v, p = ins.estado(t)
+                if v is not None:
+                    vel.append((t, v))
+                if p is not None:
+                    pose.append((t, *p))
+            elif tp in TOPICOS_INS:
+                entregar_ins(ins, tp, t, d)
             elif hasattr(d, "twist") and hasattr(d.twist, "twist"):           # Odometry
                 q = d.pose.pose.orientation
                 vel.append((t, float(d.twist.twist.linear.x)))
@@ -207,11 +228,27 @@ def _navegacao_do_mcap(mcap_path):
     return out
 
 
+# o que o recetor do G7 diz da qualidade do INS, a velocidade Doppler e a posição GNSS
+TOPICOS_INS = ("/novatel/oem7/inspvax", "/novatel/oem7/bestvel", "/novatel/oem7/fix")
+
+
+def entregar_ins(ins, topico, t, d):
+    """Mensagem do driver da NovAtel (já descodificada, do bag ou do ROS) -> NavegacaoINS."""
+    if topico.endswith("inspvax"):
+        ins.inspvax(t, d.azimuth_stdev, d.latitude_stdev)
+    elif topico.endswith("bestvel"):
+        ins.bestvel(t, d.hor_speed, d.trk_gnd, d.sol_status.status == 0 and d.vel_type.type != 0)
+    elif topico.endswith("fix"):
+        ins.fix(t, d.latitude, d.longitude, d.status.status >= 0, max(d.position_covariance[0], 0.0) ** 0.5)
+    else:
+        ins.inspva(t, d.status.status, d.latitude, d.longitude, d.azimuth, d.north_velocity, d.east_velocity)
+
+
 TOPICO_MARCHA, TOPICO_PISCA = "/atlascar2/marcha_atras", "/atlascar2/pisca"
 PISCA_COD = {"esquerda": 1.0, "direita": -1.0}
 NAV_FICHEIROS = ("velocidade", "pose", "direcao", "marcha", "pisca")
 TOPICO_LIDAR_OBJ, TOPICO_LIDAR_NUVEM = "/g04/classificacao", "/g04/obstaculos"
-VERSAO_EXTRAS = 3       # sobe quando os extras mudam: as caches antigas refazem-se sozinhas
+VERSAO_EXTRAS = 5       # sobe quando os extras mudam: as caches antigas refazem-se sozinhas
 
 
 def xyz_de_pointcloud2(d):
@@ -247,7 +284,7 @@ def _lidar_do_mcap(mcap_path):
     with open(mcap_path, "rb") as f:
         r = make_reader(f, decoder_factories=[DecoderFactory()])
         s = r.get_summary()
-        todos = {c.topic for c in s.channels.values()}
+        todos = _topicos_com_mensagens(s)
         topicos = [t for t in (TOPICO_LIDAR_OBJ, TOPICO_LIDAR_NUVEM) if t in todos]
         if not topicos:
             return _lidar_g04_do_velodyne(mcap_path, todos)
@@ -323,6 +360,7 @@ def _extras_em_dia(mcap_path, avi):
 
 def _frames_do_mcap(mcap_path, topico):
     from mcap_ros2.reader import read_ros2_messages
+    ant = None
     for m in read_ros2_messages(mcap_path, topics=[topico]):
         msg = m.ros_msg
         tipo = m.schema.name
@@ -344,7 +382,10 @@ def _frames_do_mcap(mcap_path, topico):
         # log_time é um datetime no mcap_ros2; log_time_ns é o inteiro (ns)
         t = getattr(m, "log_time_ns", None)
         t = t / 1e9 if t is not None else None
+        if img is None:            # imagem estragada: repete a anterior, para o vídeo e os instantes
+            img = ant              # (tempos.npy, um por mensagem) continuarem certos
         if img is not None:
+            ant = img
             yield img, t
 
 
@@ -415,6 +456,7 @@ class Fonte:
         self.direcao = None        # [(t, ângulo das rodas rad)] (CAN do G7)
         self.marcha = None         # [(t, 1/0)] marcha-atrás engatada (só as mudanças)
         self.pisca = None          # [(t, +1 esq / -1 dir / 0)] (só as mudanças)
+        self.montagem = montagem.do_bag(caminho)     # pose da câmara e do LiDAR nesta gravação
         self.lidar = None          # dict do _lidar_do_mcap (objetos e nuvens do G04)
 
         ext = os.path.splitext(str(caminho))[1].lower()
@@ -432,7 +474,8 @@ class Fonte:
                 avi_cache, fps, _ = exportar_mcap_para_avi(mcap, avi_cache)
             if not _extras_em_dia(mcap, avi_cache):
                 _extras_do_mcap(mcap, avi_cache)
-            self.tempos = np.load(avi_cache + ".tempos.npy")
+            # o bag guarda o instante em que a imagem CHEGOU ao PC; foi tirada antes disso
+            self.tempos = np.load(avi_cache + ".tempos.npy") - LATENCIA_CAMARA
             for nome in NAV_FICHEIROS:
                 if os.path.isfile(f"{avi_cache}.{nome}.npy"):
                     setattr(self, nome, np.load(f"{avi_cache}.{nome}.npy"))

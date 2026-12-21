@@ -25,6 +25,12 @@ x-ros: &ros
     CAM_ROLL: ${CAM_ROLL:-0.0}
     CAM_PITCH: ${CAM_PITCH:-0.0}
     CAM_YAW: ${CAM_YAW:-3.14159}
+    VELO_X: ${VELO_X:--1.12}  # pose do Velodyne no base_link (URDF e estacionamento)
+    VELO_Y: ${VELO_Y:-0.45}
+    VELO_Z: ${VELO_Z:-1.45}
+    VELO_ROLL: ${VELO_ROLL:--0.262}
+    VELO_PITCH: ${VELO_PITCH:--0.027}
+    VELO_YAW: ${VELO_YAW:-1.7951958}
   volumes:
     - ./data:/data
 
@@ -34,7 +40,7 @@ services:
     profiles: [simulado]
     command: >
       ros2 launch va_g06 simulado.launch.py
-      video:=${VIDEO_SIM:-} metade:=${METADE_SIM:-}
+      ${VIDEO_SIM:+video:=${VIDEO_SIM}} ${METADE_SIM:+metade:=${METADE_SIM}}
 
   reprodutor:
     <<: *ros
@@ -63,7 +69,7 @@ services:
       ros2 launch va_g06 percecao.launch.py namespace:=/${GRUPO:-g06}
       modelo:=${MODELO:-modelos/yolo11n.pt} imgsz:=${IMGSZ:-640}
       image_topic:=${IMAGE_TOPIC:-/atlascar2/camera_tras/image_raw/compressed} comprimida:=${COMPRIMIDA:-true}
-      rota:=${ROTA:-} pasta_mapa:=/data
+      ${ROTA:+rota:=${ROTA}} pasta_mapa:=/data
 
   planeador:
     <<: *ros

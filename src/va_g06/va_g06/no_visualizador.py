@@ -68,7 +68,9 @@ class NoVisualizador(Node):
         P("estacionamento", False)            # guias de estacionamento no desenho
         P("jpeg_qualidade", 80)
         P("linhas_params", "{}")              # o mesmo JSON da perceção (horizonte, ...)
-        P("pose_camara_omissao", [-0.5, 0.0, math.pi])   # a mesma da perceção (x, y da câmara)
+        P("camara", [-0.5, 0.0, 1.45, 0.0, 0.0, math.pi])   # a mesma da perceção (.env)
+        P("inclinacao_camara", 7.98)          # se o CAM_PITCH for 0 (por medir)
+        P("gnss_reserva_topic", "/novatel/oem7/fix")    # minimapa sem o ESKF do G7
         P("gnss_topic", "/localizacao/eskf3d")          # G7: minimapa ("" desliga)
         P("odom_topic", "/localizacao/eskf3d/odom")
         P("pasta_mapa", "")                   # mapa da volta ao terminar ("" = não grava)
@@ -89,8 +91,14 @@ class NoVisualizador(Node):
         self.estacionamento = bool(g("estacionamento"))
         self.jpeg_q = int(g("jpeg_qualidade"))
         self.linhas_params = json.loads(g("linhas_params"))
-        self.linhas_params.setdefault("altura", self.altura)
-        self.camara_xy = tuple(float(v) for v in g("pose_camara_omissao"))[:2]
+        from percecao.montagem import do_ambiente
+        cam = list(g("camara"))
+        self.linhas_params = dict(do_ambiente(cam, self.altura, float(g("inclinacao_camara"))),
+                                  **self.linhas_params)
+        self.camara_xy = (float(cam[0]), 0.0)      # origem do chão: o eixo do carro (ver Pipeline)
+        self.rot_camara = [float(v) for v in cam[3:6]]
+        self.lateral = float(cam[1])
+        self._t_eskf = -1e18
         self.pasta_mapa = g("pasta_mapa")
         from percecao.localizacao import Trajeto
         self.trajeto = Trajeto()
@@ -113,6 +121,9 @@ class NoVisualizador(Node):
         self.create_subscription(Manobras, "percecao/manobras", lambda m: self._guarda(m, "man"), 10)
         if g("gnss_topic"):
             self.create_subscription(NavSatFix, g("gnss_topic"), self._on_gnss, 10)
+        if g("gnss_reserva_topic"):
+            self.create_subscription(NavSatFix, g("gnss_reserva_topic"), self._on_gnss_reserva,
+                                     qos_profile_sensor_data)
         if g("odom_topic"):
             self.create_subscription(Odometry, g("odom_topic"), self._on_odom, 10)
         self.get_logger().info("visualizador pronto — a juntar a câmara e a perceção")
@@ -120,7 +131,8 @@ class NoVisualizador(Node):
     # ------------------------------------------------------------------
     def _on_agentes(self, msg):
         # os marcadores 3D só precisam dos agentes
-        self.pub_mk.publish(self.conv.marcadores(msg, self.altura, self.frame_corpo, self.limiar))
+        self.pub_mk.publish(self.conv.marcadores(msg, self.altura, self.frame_corpo, self.limiar,
+                                             rpy=self.rot_camara, lateral=self.lateral))
         self._junta(msg, "ag")
 
     def _guarda(self, msg, tipo):
@@ -136,7 +148,16 @@ class NoVisualizador(Node):
         self._rumo = (math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)),
                       time.monotonic())
 
+    def _on_gnss_reserva(self, msg):
+        """A posição do recetor, enquanto o ESKF do G7 não publicar (precisa do encoder)."""
+        if time.monotonic() - self._t_eskf > 2.0 and 0 < msg.position_covariance[0] <= 64.0:
+            self._percurso(msg)
+
     def _on_gnss(self, msg):
+        self._t_eskf = time.monotonic()
+        self._percurso(msg)
+
+    def _percurso(self, msg):
         if msg.status.status < 0 or not math.isfinite(msg.latitude):
             return
         st = msg.header.stamp

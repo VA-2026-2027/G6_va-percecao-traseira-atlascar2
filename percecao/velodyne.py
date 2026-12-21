@@ -54,12 +54,14 @@ def _diferencas(az):
     return dif, ok
 
 
-def descodificar(pacotes, alcance=ALCANCE):
+def descodificar(pacotes, alcance=ALCANCE, intensidade=False):
     """Lista de pacotes (bytes de 1206) de uma volta -> (xyz (N, 3) float32, anel (N,) uint16),
     no referencial velodyne, só os pontos válidos (sem os de distância 0 ou fora do alcance),
-    pela ordem da nuvem do ROS (disparo a disparo, cada um do anel 0 ao 15)."""
+    pela ordem da nuvem do ROS (disparo a disparo, cada um do anel 0 ao 15). Com intensidade,
+    devolve também a refletividade (0-255) de cada ponto (para a calibração)."""
     if not len(pacotes):
-        return np.zeros((0, 3), np.float32), np.zeros(0, np.uint16)
+        vazio = np.zeros((0, 3), np.float32), np.zeros(0, np.uint16)
+        return vazio + (np.zeros(0, np.uint8),) if intensidade else vazio
     buf = np.frombuffer(b"".join(bytes(p)[:TAM_PACOTE] for p in pacotes), np.uint8)
     blocos = buf.reshape(len(pacotes), TAM_PACOTE)[:, :1200].reshape(len(pacotes), 12, 100)
     az = blocos[:, :, 2].astype(np.int64) | (blocos[:, :, 3].astype(np.int64) << 8)    # 0,01°
@@ -79,4 +81,5 @@ def descodificar(pacotes, alcance=ALCANCE):
     # pela ordem da nuvem organizada do ROS: o RANSAC do G04 sorteia pontos pela posição
     ordem = np.lexsort((anel[valido], coluna[valido]))
     xyz = np.stack([x, y, z], -1)[valido][ordem].astype(np.float32)
-    return xyz, anel[valido][ordem].astype(np.uint16)
+    aneis = anel[valido][ordem].astype(np.uint16)
+    return (xyz, aneis, canais[..., 2][valido][ordem]) if intensidade else (xyz, aneis)

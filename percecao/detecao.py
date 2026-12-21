@@ -50,6 +50,30 @@ class Detetor:
         self.usar_track = usar_track
         self.tracker = tracker
         self.names = self.model.names
+        self._cruas = None
+        if usar_track:                # antes de o seguidor trocar as caixas pelas dele
+            self.model.add_callback("on_predict_postprocess_end", self._guardar_cruas)
+
+    def _guardar_cruas(self, predictor):
+        b = predictor.results[0].boxes
+        self._cruas = None if b is None else b.xyxy.cpu().numpy().copy()
+
+    def _caixas_medidas(self, xyxy, ids):
+        """As caixas que o YOLO mediu nesta imagem, com os IDs do ByteTrack. As do seguidor saem
+        de um filtro que quase não deixa mudar a proporção: um carro que entra pela borda da
+        imagem ficava com metade da largura, e com isso no sítio (e na faixa) errado."""
+        try:
+            indice = {int(s.track_id): int(s.idx) for s in self.model.predictor.trackers[0].tracked_stracks}
+        except (AttributeError, IndexError, TypeError):
+            return xyxy
+        if self._cruas is None:
+            return xyxy
+        out = xyxy.copy()
+        for i, oid in enumerate(ids):
+            k = indice.get(int(oid), -1)
+            if 0 <= k < len(self._cruas):
+                out[i] = self._cruas[k]
+        return out
 
     def detetar(self, frame):
         if self.usar_track:
@@ -68,6 +92,7 @@ class Detetor:
         conf = r.boxes.conf.cpu().numpy()
         if r.boxes.id is not None:
             ids = r.boxes.id.cpu().numpy().astype(int)
+            xyxy = self._caixas_medidas(xyxy, ids)
         else:
             ids = [-1] * len(cls)
 

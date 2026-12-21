@@ -92,16 +92,17 @@ def desenhar(frame, res, ttc_risco=1.0, lim_veic=0.5, vista_cima=True, estaciona
                                     nav.get("camara_xy", (-0.5, 0.0)))
     elif estacionamento and seg.get("chave"):
         _guias_estacionamento(out, seg, e, f)
-    _objetos(out, res, seg, ttc_risco, e)
-    _painel(out, res, seg, ttc_risco, e)
-    _avisos(out, seg.get("alertas", []), e)
+    rotulos = _objetos(out, res, seg, ttc_risco, e)
+    ocupados = [_painel(out, res, seg, ttc_risco, e)]   # retângulos dos cartões
+    ocupados += _avisos(out, seg.get("alertas", []), e)
     if est.get("ativo"):
-        desenho_nav.estacionamento(out, est, e)
+        ocupados.append(desenho_nav.estacionamento(out, est, e))
     elif vista_cima and lin and lin.get("chave"):
-        _radar(out, res, seg, lin, e)
+        ocupados.append(_radar(out, res, seg, lin, e))
     if nav.get("atual") is not None:
-        desenho_nav.minimapa(out, nav, e)
-    _tira_sinais(out, res.get("sinais_vistos", []), e)
+        ocupados.append(desenho_nav.minimapa(out, nav, e))
+    ocupados.append(_tira_sinais(out, res.get("sinais_vistos", []), e))
+    _rotulos(out, rotulos, [r for r in ocupados if r], e)
     return out
 
 
@@ -475,7 +476,6 @@ def _objetos(img, res, seg, ttc_risco, e):
         for i, bb in enumerate(gr.get("bb", [])):
             itens.append((bb[1] + bb[3], grupo, i))
     itens.sort(key=lambda t: -t[0])
-    ocupados = []
     caixas = []
     for _, grupo, i in itens:
         gr = res[grupo]
@@ -523,11 +523,16 @@ def _objetos(img, res, seg, ttc_risco, e):
             _caixa_discreta(img, bb, cor)
         else:
             _caixa(img, bb, cor, "", fs, grossa=grossa, tenue=previsto)
-    for bb, cor, etiqueta, grossa, previsto, secundario in caixas:
-        if etiqueta:
-            x, y, w, h = bb
-            _rotulo(img, etiqueta, (int(x), int(y) - 3), cor, fs, centrado=False,
-                    ocupados=ocupados, alt=(int(x), int(y + h) + int(18 * e)))
+    return [(bb, cor, etiqueta) for bb, cor, etiqueta, *_ in caixas if etiqueta]
+
+
+def _rotulos(img, rotulos, ocupados, e):
+    """Os rótulos das caixas, depois dos cartões, onde não chocam com nenhum deles."""
+    fs = 0.42 * e
+    for bb, cor, etiqueta in rotulos:
+        x, y, w, h = bb
+        _rotulo(img, etiqueta, (int(x), int(y) - 3), cor, fs, centrado=False,
+                ocupados=ocupados, alt=(int(x), int(y + h) + int(18 * e)))
 
 
 def _get(gr, chave, i, padrao=None):
@@ -752,11 +757,14 @@ def _painel(img, res, seg, ttc_risco, e):
     roi = img[y0:y1, x0:x1].astype(np.float32)
     roi[:] = roi * (1 - a) + rgba[:, :, 2::-1] * a          # RGB -> BGR
     img[y0:y1, x0:x1] = roi.astype(np.uint8)
+    return x0, y0, x1, y1
 
 
 def _avisos(img, alertas, e):
+    """As faixas dos avisos, ao centro. Devolve os retângulos que ocupam."""
     if not alertas:
-        return
+        return []
+    ret = []
     H, W = img.shape[:2]
     perigo = any(n == "perigo" for n, _ in alertas)
     if perigo:                                         # moldura vermelha
@@ -777,7 +785,9 @@ def _avisos(img, alertas, e):
         x = max(12, min(x, W - tw - 12))
         _caixa_translucida(img, x - 12, y, x + tw + 12, y + th + int(14 * e), cor, 0.88)
         _pil_texto(img, txt, x, y + th + int(5 * e), BRANCO, tam, negrito=True)
+        ret.append((x - 12, y, x + tw + 12, y + th + int(14 * e)))
         y += th + int(20 * e)
+    return ret
 
 
 # ================================ vista de cima ================================
@@ -888,6 +898,7 @@ def _radar(img, res, seg, lin, e):
         if X is None or X > alc or abs(Y) > lado + 1:
             continue
         comp, larg = (0.6, 0.6) if o.get("classe") == "peao" else (max(o["dimensoes"][:2]), min(o["dimensoes"][:2]))
+        comp, larg = max(comp, 0.6), max(larg, 0.4)      # um poste fino ainda tem de se ver (e desenhar)
         x0_, y0_ = P(X + comp, Y + larg / 2)
         x1_, y1_ = P(X, Y - larg / 2)
         cor = P_VERMELHO if np.isfinite(o.get("ttc", np.inf)) and o["ttc"] <= 1.0 else (235, 235, 235)
@@ -897,7 +908,7 @@ def _radar(img, res, seg, lin, e):
         from .desenho_nav import candidatas_no_radar
         candidatas_no_radar(d, man, P, k, man.get("camara_xy", (-0.5, 0.0)))
     # o nosso carro (visto de cima, traseira para cima)
-    cw, cl = 1.8 * sx, 4.4 * sy
+    cw, cl = 1.5 * sx, 3.4 * sy                         # i-MiEV
     cx, cy = (ax0 + ax1) / 2, ay1
     d.rounded_rectangle([cx - cw / 2, cy, cx + cw / 2, cy + cl], radius=int(5 * k), fill=(235, 235, 235, 255))
     d.rounded_rectangle([cx - cw / 2 + 2, cy + 0.12 * cl, cx + cw / 2 - 2, cy + 0.32 * cl],
@@ -912,6 +923,7 @@ def _radar(img, res, seg, lin, e):
     roi = img[y0:y1, x0:x1].astype(np.float32)
     roi[:] = roi * (1 - a) + rgba[:, :, 2::-1] * a
     img[y0:y1, x0:x1] = roi.astype(np.uint8)
+    return x0, y0, x1, y1
 
 
 # ================================ sinais vistos ================================
@@ -922,18 +934,20 @@ def _tira_sinais(img, vistos, e):
     lado = int(64 * e)
     x = int(10 * e)
     y = H - lado - int(34 * e)
-    _texto(img, "SINAIS", (x, y - int(6 * e)), COR_GRUPO["sinais"], 0.45 * e)
+    f = _fonte(_px(0.38 * e))
+    _texto(img, "SINAIS", (x, y - int(6 * e)), BRANCO, 0.45 * e)
     for s in vistos:
         rec = cv2.resize(s["recorte"], (lado, lado), interpolation=cv2.INTER_AREA)
         if x + lado > W:
             break
         img[y:y + lado, x:x + lado] = rec
         cv2.rectangle(img, (x, y), (x + lado, y + lado), COR_GRUPO["sinais"], 2)
-        nome = _ascii(s["nome"])[:18]
-        fs = 0.38 * e
-        _caixa_translucida(img, x, y + lado, x + max(lado, int(len(nome) * 7.5 * e)), y + lado + int(20 * e))
-        _texto(img, nome, (x + 2, y + lado + int(15 * e)), BRANCO, fs, contorno=False)
-        x += max(lado, int(len(nome) * 7.5 * e)) + int(8 * e)
+        nome = s["nome"] if len(s["nome"]) <= 24 else s["nome"][:23] + "…"
+        larg = max(lado, int(f.getlength(nome)) + 6)
+        _caixa_translucida(img, x, y + lado, x + larg, y + lado + int(20 * e))
+        _pil_texto(img, nome, x + 2, y + lado + int(15 * e), BRANCO, _px(0.38 * e))
+        x += larg + int(8 * e)
+    return 0, y - int(24 * e), x, H
 
 
 class MemoriaSinais:
@@ -950,8 +964,11 @@ class MemoriaSinais:
         H, W = frame.shape[:2]
         for i, bb in enumerate(sinais.get("bb", [])):
             nome = NOME_PT.get(_get(sinais, "tipo", i, "sinal"), _get(sinais, "tipo", i, "sinal"))
-            n, tu = self._contagem.get(nome, (0, t))
-            n = n + 1 if t - tu < 1.0 else 1
+            if nome.startswith("Sinal"):   # só a categoria: não vale a pena guardar
+                continue
+            n, tu = self._contagem.get(nome, (0, None))
+            if tu != t:                    # dois sinais iguais na mesma imagem contam uma vez
+                n = n + 1 if tu is not None and t - tu < 1.0 else 1
             self._contagem[nome] = (n, t)
             if n < self.min_vistas:
                 continue

@@ -19,7 +19,7 @@ string[3] nivel_setor
 bool[3] setor_estimado
 
 float32 direcao               # rad, angulo das rodas da frente usado no trajeto (+ = esquerda)
-string fonte_direcao          # can (G7) | camara (rotacao vista pela camara) | ""
+string fonte_direcao          # can (G7) | ins (rotacao do rumo do G7) | camara (rotacao vista pela camara) | ""
 string[] fontes               # de onde vem os obstaculos: camara, lidar
 float32 x_para_choques        # m (base_link)
 float32 largura               # m (largura do carro)

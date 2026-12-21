@@ -48,7 +48,7 @@ def _colar(img, tela, x0, y0):
 # ================================ minimapa ================================
 def minimapa(img, nav, e, janela=160.0):
     """Cartão com o percurso (norte para cima), centrado no carro, `janela` m de lado."""
-    from PIL import ImageDraw
+    from PIL import Image, ImageDraw
     tr = (nav or {}).get("trajeto")
     if tr is None or nav.get("atual") is None:
         return
@@ -67,6 +67,8 @@ def minimapa(img, nav, e, janela=160.0):
         return cxp + (e_ - e0) * esc, cyp - (n_ - n0) * esc
 
     pts = tr.pontos[: nav.get("n", None)]
+    percurso = Image.new("RGBA", tela.size, (0, 0, 0, 0))     # à parte: não passa por cima do título
+    dp = ImageDraw.Draw(percurso)
     if len(pts) >= 2:
         perto = np.max(np.abs(pts - (e0, n0)), axis=1) < janela * 0.75
         segs, atual = [], []
@@ -80,8 +82,10 @@ def minimapa(img, nav, e, janela=160.0):
             segs.append(atual)
         for s in segs:
             if len(s) >= 2:
-                d.line(s, fill=(255, 255, 255, 60), width=max(5, int(7 * k)), joint="curve")
-                d.line(s, fill=(120, 190, 255, 255), width=max(2, int(3 * k)), joint="curve")
+                dp.line(s, fill=(255, 255, 255, 60), width=max(5, int(7 * k)), joint="curve")
+                dp.line(s, fill=(120, 190, 255, 255), width=max(2, int(3 * k)), joint="curve")
+    caixa = (ax0, ay0, ax1, ay1)
+    tela.alpha_composite(percurso.crop(caixa), (ax0, ay0))
     for ev in tr.eventos[: nav.get("n_ev", None)]:
         x, y = P(ev["e"], ev["n"])
         if ax0 <= x <= ax1 and ay0 <= y <= ay1:
@@ -111,6 +115,7 @@ def minimapa(img, nav, e, janela=160.0):
         nev = len(tr.eventos[: nav.get("n_ev", None)])
         d.text((ax1, yb), f"{txt} · {nev} avisos", font=f_pq, fill=P_TEXTO2, anchor="rm")
     _colar(img, tela, W - pw - int(12 * k), H - ph - int(12 * k))
+    return W - pw - int(12 * k), H - ph - int(12 * k), W, H
 
 
 # ================================ estacionamento ================================
@@ -121,7 +126,7 @@ def estacionamento(img, est, e):
         return
     H, W = img.shape[:2]
     k = max(e, 0.72)
-    pw, ph = int(230 * k), int(330 * k)
+    pw, ph = int(230 * k), int(352 * k)
     tela = _cartao(pw, ph, k, "ESTACIONAMENTO")
     d = ImageDraw.Draw(tela)
     pad = int(12 * k)
@@ -129,7 +134,7 @@ def estacionamento(img, est, e):
     # zona: 4 m atrás do para-choques (para cima) e o carro em baixo
     alc, lado = 4.0, 2.6
     ax0, ax1 = pad, pw - pad - int(4 * k)
-    ay0, ay_b = int(40 * k), ph - int(118 * k)        # ay_b = para-choques
+    ay0, ay_b = int(40 * k), ph - int(140 * k)        # ay_b = para-choques
     esc = min((ax1 - ax0) / (2 * lado), (ay_b - ay0) / alc)
     cxp = (ax0 + ax1) / 2
 
@@ -216,12 +221,13 @@ def estacionamento(img, est, e):
     _colar(img, tela, W - pw - int(12 * k), int(12 * k))
     if nivel == "vermelho":
         cv2.rectangle(img, (0, 0), (W - 1, H - 1), (50, 50, 240), max(4, int(6 * e)))
+    return W - pw - int(12 * k), int(12 * k), W, int(12 * k) + ph
 
 
 def guias_dinamicas(img, est, g, f, camara_xy):
     """Linhas-guia na imagem: as bordas do trajeto previsto (curvam com o volante), com as
     cores dos níveis pela distância ao para-choques, e traços transversais a 0,6/1,5/3 m."""
-    from .linhas import veic_para_img
+    from .linhas import horizonte_em, veic_para_img
     if not est or not est.get("ativo") or not est.get("trajeto"):
         return
     H = img.shape[0]
@@ -233,7 +239,7 @@ def guias_dinamicas(img, est, g, f, camara_xy):
         if X < 0.5:
             return None
         u, v = veic_para_img(X, Y, g)
-        if not (np.isfinite(u) and np.isfinite(v)) or v <= g["y_h"] + 2:
+        if not (np.isfinite(u) and np.isfinite(v)) or v <= horizonte_em(u, g) + 2:
             return None
         return int(u * f), int(v * f)
 

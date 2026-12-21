@@ -160,10 +160,23 @@ def seguranca(res, header):
 
 
 def marcadores(msg_agentes, altura_camara, frame_corpo="camera_tras_link", limiar_risco=1.0,
-               vida_s=0.3):
+               vida_s=0.3, rpy=(0.0, 0.0, math.pi), lateral=0.0):
     """Agentes no chão (a partir da mensagem Agentes), no referencial do CORPO da câmara
     (camera_tras_link: x para onde a câmara olha = para trás do carro, y à esquerda da
-    imagem, z para cima; o chão está a -altura_camara) — para ver no rviz/Foxglove."""
+    imagem, z para cima; o chão está a -altura_camara) — para ver no rviz/Foxglove.
+    rpy e lateral = pose da câmara no carro (.env): as distâncias são medidas ao longo do
+    carro, e a câmara pode estar virada."""
+    import numpy as np
+    from percecao.estacionamento import _rpy_para_matriz
+    # chão (x para trás, y a partir do eixo do carro) -> corpo da câmara
+    R = _rpy_para_matriz(rpy[0], rpy[1], rpy[2] - math.pi)
+    tr = 1.0 + R[0][0] + R[1][1] + R[2][2]
+    qw = math.sqrt(max(tr, 1e-9)) / 2.0                     # rotação inversa (R transposta)
+    q = [(R[1][2] - R[2][1]) / (4 * qw), (R[2][0] - R[0][2]) / (4 * qw), (R[0][1] - R[1][0]) / (4 * qw)]
+
+    def ponto(x, y, z):
+        p = np.array([x, y + lateral, z - altura_camara]) @ R
+        return Point(x=float(p[0]), y=float(p[1]), z=float(p[2]))
     from std_msgs.msg import Header
     header = Header(stamp=msg_agentes.header.stamp, frame_id=frame_corpo)
     out = MarkerArray()
@@ -178,9 +191,9 @@ def marcadores(msg_agentes, altura_camara, frame_corpo="camera_tras_link", limia
         r, g, b = COR[grupo]
         risco = math.isfinite(a.ttc) and a.ttc <= limiar_risco
         m = Marker(header=header, ns=grupo, id=k, type=Marker.CUBE, action=Marker.ADD)
-        m.pose.position = Point(x=float(a.distancia) + comp / 2.0, y=float(a.lateral),
-                                z=-altura_camara + alt / 2.0)
-        m.pose.orientation.w = 1.0
+        m.pose.position = ponto(float(a.distancia) + comp / 2.0, float(a.lateral), alt / 2.0)
+        m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z = (float(v) for v in q)
+        m.pose.orientation.w = float(qw)
         m.scale = Vector3(x=comp, y=larg, z=alt)
         m.color = ColorRGBA(r=1.0, g=0.15, b=0.15, a=0.85) if risco else \
             ColorRGBA(r=r, g=g, b=b, a=0.75)
@@ -189,8 +202,7 @@ def marcadores(msg_agentes, altura_camara, frame_corpo="camera_tras_link", limia
         k += 1
         t = Marker(header=header, ns=grupo + "_txt", id=k, type=Marker.TEXT_VIEW_FACING,
                    action=Marker.ADD)
-        t.pose.position = Point(x=float(a.distancia) + comp / 2.0, y=float(a.lateral),
-                                z=-altura_camara + alt + 0.4)
+        t.pose.position = ponto(float(a.distancia) + comp / 2.0, float(a.lateral), alt + 0.4)
         t.pose.orientation.w = 1.0
         t.scale.z = 0.5
         t.color = ColorRGBA(r=1.0, g=1.0, b=1.0, a=1.0)

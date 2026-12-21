@@ -2,6 +2,7 @@
 fusão câmara + LiDAR, estacionamento em marcha-atrás, manobras em Frenet, percurso GNSS,
 mapa da volta e rotação do carro pela câmara."""
 import math
+import os
 
 import cv2
 import numpy as np
@@ -13,6 +14,9 @@ from percecao.linhas import PARAMS as LP, geometria_da_imagem, veic_para_img
 from percecao.localizacao import Trajeto, de_en, para_en, rumo_de_azimute, velocidade_longitudinal
 from percecao.manobras import Estrada, Manobras, perfil_lateral, troco_da_rota
 from percecao.seguranca import AnaliseSeguranca
+from percecao.sincronizacao import LATENCIA_CAMARA
+
+RAIZ = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 W, H = 1280, 720
 LPAR = dict(LP, inclinacao=7.98, altura=1.45)
@@ -356,7 +360,8 @@ def _bag_lidar(caminho):
         for k in range(10):
             t = k * 0.1
             w.write_message("/atlascar2/camera_tras/image_raw/compressed", sch["sensor_msgs/msg/CompressedImage"],
-                            {"header": hdr(t), "format": "jpeg", "data": jpg}, log_time=ns(t), publish_time=ns(t))
+                            {"header": hdr(t), "format": "jpeg", "data": jpg},
+                            log_time=ns(t + LATENCIA_CAMARA), publish_time=ns(t))
         for k in range(5):
             t = k * 0.2 + 0.05
             info = {"objetos": [_obj_lidar(CAM_X - (10.0 - k), 0.0)]}
@@ -434,12 +439,12 @@ def test_estacionamento_guarda_o_pilarete_que_entra_na_zona_cega():
     for k in range(31):                                  # 3 s: acaba a 1,0 m
         t = k / 10.0
         d = d0 - 1.0 * t
-        xy = np.array([[X_PARA_CHOQUES - d, 0.0]])
-        visto = bool(est._visivel(xy, 1, np.array([0.3]))[0])
+        xy = np.repeat([[X_PARA_CHOQUES - d, 0.0]], 8, axis=0)      # ~8 pontos, como um pilarete real
+        visto = bool(est._visivel(xy, 1, np.full(8, 0.3))[0])
         vistos.append(visto)
         r = est.atualizar(t, {"veic": {"bb": []}, "duas_rodas": {}, "peoes": {}}, G, (H, W), v=-1.0,
                           direcao=0.0, marcha_atras=True, lidar_xy=xy if visto else np.zeros((0, 2)),
-                          lidar_z=np.array([0.3]) if visto else np.zeros(0))
+                          lidar_z=np.full(8, 0.3) if visto else np.zeros(0))
     assert vistos[0] and not vistos[-1]
     assert r["setores"]["centro"]["d"] is not None and abs(r["setores"]["centro"]["d"] - 1.0) < 0.1
     assert r["setores"]["centro"]["estimado"]
@@ -447,7 +452,8 @@ def test_estacionamento_guarda_o_pilarete_que_entra_na_zona_cega():
 
 def test_fusao_nuvem_sem_o_que_passa_por_cima_do_carro():
     f = FusaoLidar()
-    f.nuvem(0.0, np.array([[-3.0, 0.0, 0.5], [-3.0, 1.0, 2.6]]))   # pilarete e um ramo
+    # pilarete, um ramo e um resto de chão (z ~ 0)
+    f.nuvem(0.0, np.array([[-3.0, 0.0, 0.5], [-3.0, 1.0, 2.6], [-2.8, 0.3, -0.04]]))
     out = f.associar({"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}}, G, 0.0)
     assert len(out["nuvem_xy"]) == 1 and out["nuvem_xy"][0, 1] == 0.0
 
@@ -459,7 +465,7 @@ def test_estacionamento_esquece_objeto_alto_que_saiu_e_guarda_o_baixo():
     vazio = {"veic": {"bb": []}, "duas_rodas": {}, "peoes": {}}
     alto, baixo = [X_PARA_CHOQUES - 1.2, 0.0], [X_PARA_CHOQUES - 1.2, -0.6]
     est.atualizar(0.0, vazio, G, (H, W), v=0.0, marcha_atras=True,
-                  lidar_xy=np.array([alto, baixo]), lidar_z=np.array([1.5, 0.3]))
+                  lidar_xy=np.repeat([alto, baixo], 8, axis=0), lidar_z=np.repeat([1.5, 0.3], 8))
     for k in range(1, 6):
         r = est.atualizar(k / 10.0, vazio, G, (H, W), v=0.0, marcha_atras=True,
                           lidar_xy=np.zeros((0, 2)), lidar_z=np.zeros(0))
@@ -624,7 +630,8 @@ def test_fonte_corre_o_g04_sobre_os_pacotes_do_bag(tmp_path):
         for k in range(6):
             s = k * 0.1
             w.write_message("/atlascar2/camera_tras/image_raw/compressed", sch["sensor_msgs/msg/CompressedImage"],
-                            {"header": hdr(s), "format": "jpeg", "data": jpg}, log_time=ns(s), publish_time=ns(s))
+                            {"header": hdr(s), "format": "jpeg", "data": jpg},
+                            log_time=ns(s + LATENCIA_CAMARA), publish_time=ns(s))
         for k in range(3):
             s = k * 0.2 + 0.05
             w.write_message("/velodyne_packets", sch["velodyne_msgs/msg/VelodyneScan"],
@@ -642,3 +649,407 @@ def test_fonte_corre_o_g04_sobre_os_pacotes_do_bag(tmp_path):
     nuv = l["nuvem"][2]
     assert len(nuv) and (nuv[:, 0] < -5.4).all()           # obstáculos = a frente da caixa
     fonte.fechar()
+
+
+# ------------------------------------------------- montagem, relógio e INS (volta de 21/12/2026)
+def _geo_montada(W=1280, H=720):
+    from percecao.linhas import PARAMS, geometria_da_imagem
+    from percecao.montagem import MONTAGENS, linhas_params
+    return geometria_da_imagem(W, H, None, dict(PARAMS, **linhas_params(MONTAGENS["20261221"]["camara"])))
+
+
+def test_geometria_com_a_camara_virada_e_inclinada():
+    """A projeção tem de ser a do URDF (rpy da câmara no base_link), e o inverso voltar ao chão."""
+    from percecao.estacionamento import _rpy_para_matriz
+    from percecao.linhas import horizonte_em, img_para_chao, veic_para_img
+    from percecao.montagem import MONTAGENS
+    g, cam = _geo_montada(), MONTAGENS["20261221"]["camara"]
+    R = _rpy_para_matriz(cam["roll"], cam["pitch"], cam["yaw"])
+    for x, y in ((-6.0, 0.0), (-12.0, 2.0), (-20.0, -4.0)):          # chão, no base_link
+        p = R.T @ (np.array([x, y, 0.0]) - [cam["x"], cam["y"], cam["z"]])
+        u, v = g["cx"] - g["f"] * p[1] / p[0], g["cy"] - g["f"] * p[2] / p[0]
+        uu, vv = veic_para_img(cam["x"] - x, -y, g)
+        assert abs(u - uu) < 0.5 and abs(v - vv) < 1.5           # o horizonte é arredondado a 2 px
+        X, Y = img_para_chao(uu, vv, g)
+        assert abs(X - (cam["x"] - x)) < 1e-6 and abs(Y + y) < 1e-6
+    # o eixo do carro foge para a esquerda da imagem (câmara virada para dentro) e o horizonte
+    # está inclinado com a câmara
+    assert veic_para_img(1e6, 0.0, g)[0] < 500
+    for u in (0.0, 640.0, 1279.0):
+        assert not math.isfinite(img_para_chao(u, horizonte_em(u, g) - 1, g)[0])
+        assert math.isfinite(img_para_chao(u, horizonte_em(u, g) + 1, g)[0])
+
+
+def test_geometria_sem_montagem_fica_como_era():
+    """Câmara ao centro e alinhada: as fórmulas da Parte 1, píxel a píxel."""
+    from percecao.linhas import PARAMS, geometria_da_imagem, img_para_chao, veic_para_img
+    g = geometria_da_imagem(1280, 720, None, dict(PARAMS, inclinacao=7.98))
+    for x, y in ((3.0, 1.0), (10.0, -2.0), (30.0, 4.0)):
+        zc = x * g["c"] + g["h"] * g["s"]
+        u, v = veic_para_img(x, y, g)
+        assert abs(u - (g["cx"] - g["f"] * y / zc)) < 1e-6
+        assert abs(v - (g["cy"] + g["f"] * (g["h"] * g["c"] - x * g["s"]) / zc)) < 1e-6
+        assert np.allclose(img_para_chao(u, v, g), (x, y))
+
+
+def test_montagem_do_bag_e_prioridade_dos_parametros():
+    from percecao.montagem import MONTAGENS, aplicar, do_bag
+    from percecao.pipeline import Config
+    m = do_bag("data/bags_ros2/g06_atlascar2_20261221_112741_percurso1/")
+    assert m is MONTAGENS["20261221"] and do_bag("g00_velodyne_20261119_113314_teste") is None
+    cfg = aplicar(Config(linhas_params={"altura": 1.6}), m)
+    assert cfg.linhas_params["altura"] == 1.6 and cfg.linhas_params["guinada"] < -5
+    assert aplicar(Config(), None).linhas_params == {}
+
+
+def test_ins_por_alinhar_nao_da_marcha_atras_falsa():
+    """Arranque dentro do edifício: rumo do INS errado, mas o Doppler do GNSS vê o movimento."""
+    from percecao.localizacao import NavegacaoINS, rumo_de_azimute
+    ins = NavegacaoINS()
+    ins.inspva(0.0, 7, 40.63, -8.66, 90.0, 0.0, -3.0)            # diz "para trás" a 3 m/s
+    assert abs(ins.estado(0.0)[0] + 3.0) < 1e-6                  # sem desvios padrão: vale o estado
+    ins.inspvax(0.0, 21.6, 2000.0)
+    assert ins.estado(0.0) == (None, None)                       # nem rumo, nem posição
+    ins.bestvel(0.0, 3.0, 270.0, True)
+    ins.fix(0.0, 40.6305, -8.6601, True, 3.0)
+    v, (lat, _, rumo) = ins.estado(0.1)
+    assert v == 3.0 and lat == 40.6305 and abs(rumo - rumo_de_azimute(270.0)) < 1e-9
+    ins.bestvel(0.2, 0.9, 10.0, True)                            # devagar: pode ser a recuar
+    assert ins.estado(0.2)[0] is None
+    ins.bestvel(0.3, 0.05, 10.0, True)
+    assert ins.estado(0.3)[0] == 0.0
+    ins.inspvax(0.4, 0.5, 1.0)                                   # alinhou
+    ins.inspva(0.4, 3, 40.64, -8.66, 90.0, 0.0, -1.0)
+    v, (lat, _, _) = ins.estado(0.4)
+    assert abs(v + 1.0) < 1e-6 and lat == 40.64
+    assert ins.estado(5.0) == (None, None)                       # deixou de chegar
+
+
+def test_relogio_da_camara_atrasado():
+    from percecao.sincronizacao import RelogioCamara
+    r = RelogioCamara()
+    for k in range(40):                                          # carimbo certo: não se mexe
+        assert r.camara(k / 15 + 0.22, k / 15) == k / 15
+    r = RelogioCamara()
+    ts = [r.camara(k / 15 + LATENCIA_CAMARA, k / 15 - 0.98) for k in range(40)]
+    assert np.allclose(ts, np.arange(40) / 15) and np.all(np.diff(ts) > 0)
+    r = RelogioCamara()                                          # bag reproduzido mais tarde
+    assert r.camara(5000.0, 10.0) == 10.0                        # sem LiDAR não há com que comparar
+    for k in range(10):
+        r.lidar(5000.0 + k / 10 + 0.15, 10.0 + k / 10)
+    t = [r.camara(5000.0 + k / 15 + 0.21, 10.0 + k / 15 - 0.98) for k in range(1, 40)][-1]
+    assert abs(t - (10.0 + 39 / 15)) < 0.02
+
+
+def test_compose_nao_passa_argumentos_vazios_ao_launch():
+    """'ros2 launch ... nome:=' (vazio) termina com "malformed launch argument": um .env com a
+    variável vazia não pode chegar ao launch como argumento."""
+    import re
+    for f in ("compose.yaml", "compose.windows.yaml"):
+        caminho = os.path.join(RAIZ, f)
+        if not os.path.isfile(caminho):                          # na imagem Docker não vai o compose
+            continue
+        txt = open(caminho, encoding="utf-8").read()
+        for bloco in re.findall(r"ros2 launch(?:.*\n)(?:      \S.*\n)*", txt):
+            assert not re.search(r"\w+:=\$\{\w+:-\}", bloco), bloco
+
+
+def test_topico_anunciado_mas_vazio_nao_conta(tmp_path):
+    """O ESKF do G7 anunciou os tópicos mas não publicou: a navegação tem de vir do INS."""
+    import pytest
+    pytest.importorskip("mcap_ros2")
+    from mcap.reader import make_reader
+    from mcap_ros2.writer import Writer
+    from percecao.fontes import _topicos_com_mensagens
+    bag = str(tmp_path / "vazio.mcap")
+    with open(bag, "wb") as f:
+        w = Writer(f)
+        s = w.register_msgdef("std_msgs/msg/Bool", _DEF["std_msgs/msg/Bool"])
+        w.write_message("/com", s, {"data": True}, log_time=1, publish_time=1)
+        w._writer.register_channel(topic="/sem", message_encoding="cdr", schema_id=s.id)
+        w.finish()
+    with open(bag, "rb") as f:
+        assert _topicos_com_mensagens(make_reader(f).get_summary()) == {"/com"}
+
+
+def test_parados_no_semaforo_o_carro_de_tras_continua_a_ser_o_seguidor():
+    seg = AnaliseSeguranca(None, LPAR)
+    for k in range(20):
+        res = {"veic": {"bb": [_caixa(7.0, 0.0)], "id": [1]}, "ego": dict(v=0.0, fonte="externa")}
+        r = seg.analisar((H, W), res, k / 15)
+    assert res["veic"]["mov"][0] == "parado"
+    assert r["seguidor"] is not None and r["estado_dist"] == "ok" and not r["alertas"]
+
+
+def _nuvem_da_traseira(x, y0, y1, n=40):
+    """Pontos do LiDAR (base_footprint) na face de um carro a x m, entre y0 e y1."""
+    y = np.linspace(y0, y1, n)
+    return np.c_[np.full(n, x), y, np.tile([0.4, 0.7, 1.0, 1.3], n // 4)]
+
+
+def test_fusao_distancia_pelos_pontos_do_lidar_dentro_da_caixa():
+    """O G04 não classificou o carro (nenhum objeto), mas o LiDAR vê-o: a distância vem daí."""
+    f = FusaoLidar()
+    parede = _nuvem_da_traseira(CAM_X - 25.0, -6.0, 6.0)
+    f.nuvem(0.0, np.vstack([_nuvem_da_traseira(CAM_X - 9.4, -0.9, 0.9), parede]))
+    res = {"veic": {"bb": [_caixa(10.0, 0.0), _caixa(10.0, 4.0)]}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}}
+    f.objetos(0.0, [])
+    f.associar(res, G, 0.0)
+    assert abs(res["veic"]["dist_lidar"][0] - 9.4) < 0.1 and res["veic"]["confirmado"][0] is True
+    assert abs(res["veic"]["lat_lidar"][0]) < 0.3
+    assert res["veic"]["dist_lidar"][1] is None                # ali o LiDAR só vê a parede ao fundo
+
+
+def _angulo_morto(vrel, n=20, v=10.0):
+    seg = AnaliseSeguranca(linhas_params=LPAR)
+    for k in range(n):
+        t = k / 15.0
+        d = 6.0 + vrel * (n - 1 - k) / 15.0             # acaba a 6 m; vrel > 0 = a aproximar-se
+        res = {"veic": {"bb": [_caixa(d, 3.4)], "id": [1], "ttc": [None], "dist_lidar": [d], "lat_lidar": [3.4],
+                        "confirmado": [True]},
+               "duas_rodas": {"bb": []}, "peoes": {"bb": []}, "linhas": None, "ego": {"v": v, "fonte": "externa"}}
+        r = seg.analisar((H, W), res, t)
+    return any("ANGULO MORTO" in a for _, a in r["alertas"])
+
+
+def test_angulo_morto_so_com_quem_acompanha_ou_se_aproxima():
+    assert _angulo_morto(0.0)                      # ao nosso lado, à nossa velocidade
+    assert _angulo_morto(2.0)                      # a ultrapassar-nos
+    assert not _angulo_morto(-10.0, n=8)           # estacionado: fomos nós que o passámos
+    assert not _angulo_morto(-10.0, n=2)           # e logo que aparece, ainda sem movimento medido
+
+
+def test_rotacao_do_carro_pelo_rumo_do_g7():
+    from percecao.pipeline import Pipeline
+    p = Pipeline.__new__(Pipeline)
+    p._rumos = []
+    w = [p._rotacao_do_rumo(k / 15.0, math.pi - 0.05 + 0.2 * k / 15.0) for k in range(20)]   # passa por +-pi
+    assert w[0] is None and abs(w[-1] - 0.2) < 1e-6
+    assert p._rotacao_do_rumo(20 / 15.0, None) is None and p._rumos == []
+    assert p._rotacao_do_rumo(1.4, 0.0) is None                 # recomeça do zero
+
+
+def test_desenho_aceita_objetos_mais_finos_do_que_um_pixel():
+    from percecao.desenho import desenhar
+    res = {"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}, "ego": {"v": 5.0, "fonte": "externa"}}
+    seg = AnaliseSeguranca(linhas_params=LPAR)
+    f = FusaoLidar()
+    f.objetos(0.0, ler_objetos_g04({"objetos": [_obj_lidar(-8.0, 3.0, "obstaculo", 0.02, 0.02)]}))
+    f.associar(res, G, 0.0)
+    seg.analisar((H, W), res, 0.0)
+    assert desenhar(np.zeros((H, W, 3), np.uint8), res).shape == (H, W, 3)
+
+
+def test_calibracao_encontra_a_pose_da_camara_pela_tinta():
+    """Tinta sintética vista pelo LiDAR e desenhada na imagem com uma pose conhecida."""
+    import importlib.util
+    caminho = os.path.join(RAIZ, "tools", "calibrar_montagem.py")
+    if not os.path.isfile(caminho):                              # na imagem Docker não vão as tools
+        return
+    spec = importlib.util.spec_from_file_location("calibrar", caminho)
+    cal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cal)
+    pose = np.array([math.radians(-10), math.radians(9.5), math.radians(-7), -1.2, -0.6, 1.7])
+    rng, cenas = np.random.default_rng(3), []
+    for k in range(12):
+        riscas = [(rng.uniform(-4, 4), rng.uniform(-0.9, 0.9)) for _ in range(5)]     # y = a + b (x + 6)
+        im = np.zeros((720, 1280), np.uint8)
+        for a, b in riscas:
+            x = np.linspace(-14, -2.6, 60)
+            P = [np.c_[x, a + b * (x + 6) + s, 0 * x] for s in (-0.08, 0.08)]
+            u0, v0, _ = cal.projetar(P[0], pose)
+            u1, v1, _ = cal.projetar(P[1], pose)
+            cv2.fillPoly(im, [np.round(np.r_[np.c_[u0, v0], np.c_[u1, v1][::-1]]).astype(np.int32)], 255)
+        X, Y = np.meshgrid([-3.8, -4.4, -5.2, -6.3, -8.0, -10.5], np.arange(-5, 5, 0.04))
+        X, Y = X.ravel(), Y.ravel()
+        na_tinta = np.any([np.abs(Y - a - b * (X + 6)) < 0.08 for a, b in riscas], axis=0)
+        d = np.minimum(cv2.distanceTransform(1 - (im > 0).astype(np.uint8), cv2.DIST_L2, 3), 60)[::2, ::2]
+        cenas.append((d.astype(np.float32), np.c_[X, Y, 0 * X], np.where(na_tinta, 3.0, 0.0)))
+    eixo = cal._rpy_para_matriz(pose[2], pose[1], pose[0])[0]
+    foe = (cal.CX - cal.F * eixo[1] / eixo[0], cal.CY - cal.F * eixo[2] / eixo[0])
+    x, nota = cal.ajustar_camara(cenas, foe, -7.0, n=1500)
+    assert nota > 0.6
+    assert np.abs(x[3:] - pose[3:]).max() < 0.08 and np.degrees(np.abs(x[:3] - pose[:3])).max() < 0.6
+
+
+def test_a_estacionar_so_ficam_os_avisos_do_assistente():
+    from percecao.pipeline import Pipeline
+    seg = dict(seguidor={"d": 2.0}, estado_dist="atencao", livre_atras=2.0,
+               alertas=[("perigo", "PEAO ATRAS A 2.0 m"), ("atencao", "VEICULO ATRAS A 2 m (< 3 m)"),
+                        ("atencao", "VEICULO NO ANGULO MORTO (DIREITA)")])
+    Pipeline._avisos_a_estacionar(seg, dict(d_toque=1.2, d_min=1.2, nivel="amarelo"))
+    assert [a for _, a in seg["alertas"]] == ["PEAO ATRAS A 2.0 m", "MARCHA-ATRAS: OBSTACULO A 1.2 m"]
+    assert seg["livre_atras"] == 1.2 and seg["estado_dist"] == "livre"
+    seg = dict(seguidor={"d": 3.0}, estado_dist="perigo", alertas=[("perigo", "RISCO DE COLISAO TRASEIRA")])
+    Pipeline._avisos_a_estacionar(seg, dict(d_toque=None, d_min=None, nivel="livre"))
+    assert seg["alertas"] and seg["seguidor"] is not None
+
+
+def test_estacionamento_ignora_pontos_soltos_do_lidar():
+    """Restos do chão (1 a 4 pontos soltos) não são um obstáculo; um pilarete é."""
+    vazio = {"veic": {"bb": []}, "duas_rodas": {}, "peoes": {}}
+    for n, ha in ((2, False), (8, True)):
+        est = Estacionamento()
+        r = est.atualizar(0.0, vazio, G, (H, W), v=-0.5, marcha_atras=True, direcao=0.0,
+                          lidar_xy=np.repeat([[X_PARA_CHOQUES - 2.0, 0.0]], n, axis=0),
+                          lidar_z=np.full(n, 0.42))
+        assert (r["d_min"] is not None) is ha
+
+
+def test_estacionamento_nao_liga_com_o_ruido_da_velocidade_da_camara():
+    vazio = {"veic": {"bb": []}, "duas_rodas": {}, "peoes": {}}
+    def liga(v, visual, dur):
+        est = Estacionamento()
+        for k in range(int(dur * 15) + 1):
+            r = est.atualizar(k / 15.0, vazio, G, (H, W), v=v, direcao=0.0, visual=visual)
+        return r["ativo"]
+    assert not liga(-0.2, True, 3.0) and not liga(-0.6, True, 0.5)     # ruído
+    assert liga(-0.6, True, 1.5) and liga(-0.2, False, 1.0)            # a recuar mesmo
+
+
+def test_seguranca_distancias_atras_sao_do_para_choques():
+    from percecao.seguranca import AnaliseSeguranca
+    o = dict(grupo="peoes", i=0, d=3.0, lat=0.0, faixa="ego", vrel=None, ttc=float("inf"),
+             cortada=False, id=1, mov="", borda=False)
+    s = AnaliseSeguranca(dict(para_choques=0.44))._resumo([o], None, None, 0.0)
+    assert abs(s["livre_atras"] - 2.56) < 1e-9 and s["alertas"][0][1] == "PEAO ATRAS A 2.6 m"
+
+
+def test_rotulos_nao_ficam_por_baixo_dos_cartoes():
+    from percecao import desenho
+    cartao = (0, 0, 400, 300)
+    img = np.zeros((720, 1280, 3), np.uint8)
+    ocup = [cartao]
+    desenho._rotulos(img, [([50, 100, 60, 400], (0, 200, 0), "carro 1")], ocup, 1.0)
+    r = ocup[-1]
+    assert len(ocup) == 2 and r[1] >= cartao[3]            # passou para baixo da caixa
+    assert not img[:300, :400].any()
+
+
+def test_avisos_de_atencao_nao_piscam():
+    from percecao.seguranca import AnaliseSeguranca
+    s = AnaliseSeguranca()
+    um = lambda d: [("atencao", f"VEICULO ATRAS A {d} m (< 20 m)")]
+    assert s._firmes(um(9), 0.0) == []                               # acabou de aparecer
+    assert s._firmes([], 0.1) == [] and s._firmes([], 0.6) == []     # uma só imagem: nunca se vê
+    for k in range(5):
+        r = s._firmes(um(9 - k), 1.0 + 0.1 * k)
+    assert r == um(5)                                                # dura: mostra-se, atualizado
+    assert s._firmes([], 1.5) == um(5) and s._firmes([], 1.8) == []  # e não desaparece logo
+    assert s._firmes([("perigo", "X")], 2.0) == [("perigo", "X")]    # o perigo não espera
+
+
+def _so_lidar(visto_antes, camara=True):
+    """Um "veículo" que só o LiDAR vê, a 6 m na nossa faixa, com o carro a andar."""
+    from percecao.seguranca import AnaliseSeguranca
+    s = AnaliseSeguranca(linhas_params=LPAR)
+    for k in range(10):
+        o = dict(id=3, classe="veiculo", X=6.0, Y=0.0, vrel=0.0, ttc=float("inf"))
+        res = {"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}, "linhas": None,
+               "ego": {"v": 8.0, "fonte": "externa"}, "lidar": dict(so_lidar=[o], camara=camara)}
+        if visto_antes:
+            s._em_marcha.append((k / 15.0, 7.0, 0.0))
+        r = s.analisar((H, W), res, k / 15.0)
+    return r
+
+
+def test_veiculo_so_do_lidar_conta_se_a_camara_o_viu_a_andar():
+    assert _so_lidar(False)["seguidor"] is None and not _so_lidar(False)["alertas"]
+    assert _so_lidar(True)["seguidor"] is not None
+    assert _so_lidar(False, camara=False)["seguidor"] is not None    # de noite vale o LiDAR
+    assert _so_lidar(False)["livre_atras"] is not None               # como obstáculo conta sempre
+
+
+def test_passadeira_grande_nao_sobe_o_limiar_acima_do_branco():
+    from percecao.linhas import PARAMS as PL, DetetorLinhas, chave_ipm, geometria
+    g = geometria(tuple(chave_ipm(1280, 720, 222, dict(PL))))[0]
+    det = DetetorLinhas()
+    bh, bw = 360, 280
+    img = np.full((bh, bw), 110.0, np.float32)
+    passo = int(1.0 * g["ppm"])
+    for c in range(10, bw - passo, passo):                           # barras de 0,5 m, metade da imagem
+        img[120:330, c:c + passo // 2] = 245.0
+    for _ in range(3):
+        r = det._marcacoes(img, np.ones((bh, bw), bool), g)
+    assert [m["tipo"] for m in r] == ["passadeira"]
+
+
+def _sinal(cor_aro, azul=(200, 80, 10)):
+    import cv2
+    im = np.full((78, 78, 3), 200, np.uint8)
+    cv2.circle(im, (39, 39), 30, cor_aro, -1, cv2.LINE_AA)
+    cv2.circle(im, (39, 39), 24, azul, -1, cv2.LINE_AA)
+    return im
+
+
+def test_sinais_votacao_no_tempo_e_na_categoria():
+    from percecao.sinais_treinados import GENERICO, Votacao
+    d = lambda c, g, rec, x=100.0: dict(bb=[x, 50.0, 60.0, 60.0], c=c, sc=0.9, g=g, p=[], rec=rec)
+    branco = np.full((78, 78, 3), 230, np.uint8)
+    v = Votacao()
+    for k in range(4):
+        r = v.atualizar([d(0, [(2, 0.8)], branco)], k / 15.0)
+    r = v.atualizar([d(0, [(1, 0.9)], branco)], 4 / 15.0)            # uma leitura errada não troca o nome
+    assert r == ["C13-50"]
+    assert Votacao().atualizar([d(1, [(2, 0.9)], branco)], 0.0) == [GENERICO[1]]   # 50 não é de perigo
+    assert Votacao().atualizar([d(2, [(38, 0.9)], _sinal((230, 230, 230)))], 0.0) == ["C15"]
+    assert Votacao().atualizar([d(2, [(40, 0.9)], _sinal((200, 80, 10)))], 0.0) == ["D4"]
+    assert Votacao().atualizar([d(2, [(40, 0.9)], branco)], 0.0) == [None]         # não é azul
+
+
+def test_a_recuar_nao_ha_linhas_de_paragem_nem_divisoria():
+    from types import SimpleNamespace
+    from percecao.pipeline import Pipeline
+
+    def corre(v, w=0.0, ativo=False):
+        res = dict(ego=dict(v=v, w=w), linhas=dict(n=1, esq=object(), dir=None, outras=[], divisoria=object(), marcacoes=[
+            dict(tipo="passadeira"), dict(tipo="linha_paragem")]))
+        Pipeline._linhas_nas_manobras(SimpleNamespace(estac=SimpleNamespace(ativo=ativo)), res)
+        return res["linhas"]["divisoria"] is not None, [m["tipo"] for m in res["linhas"]["marcacoes"]]
+
+    tudo = ["passadeira", "linha_paragem"]
+    assert corre(8.0) == (True, tudo)
+    assert corre(4.0, w=0.4) == (False, tudo)                         # a virar numa esquina
+    assert corre(-1.0) == corre(0.0, ativo=True) == (False, ["passadeira"])
+
+
+def test_ttc_so_da_caixa_impossivel_nao_conta():
+    from percecao.seguranca import AnaliseSeguranca
+    s = AnaliseSeguranca()
+    ttc = lambda t, d: s._ttc("veic", t, d, None, 0.0, 0.5, "")
+    assert math.isinf(ttc(0.44, 15.0))                       # 34 m/s: um carro a destapar-se atrás da porta
+    assert ttc(0.8, 6.0) == 0.8                              # 7,5 m/s: possível
+
+
+def test_carro_a_sair_pela_borda_continua_na_faixa_ao_lado():
+    from percecao.seguranca import AnaliseSeguranca
+    s, faixas = AnaliseSeguranca(linhas_params=LPAR), []
+    for k in range(10):
+        lat = -3.2 if k < 5 else -1.4                        # o canto que se vê parece mais ao centro
+        res = {"veic": {"bb": [[W - 400, 60, 399, 600]], "id": [7], "ttc": [None],
+                        "dist_lidar": [2.8], "lat_lidar": [lat]},
+               "duas_rodas": {"bb": []}, "peoes": {"bb": []}, "linhas": None,
+               "ego": {"v": 8.0, "fonte": "externa"}}
+        s.analisar((H, W), res, k / 15.0)
+        faixas.append(res["veic"]["faixa"][0])
+    assert set(faixas) == {"img_dir"}
+
+
+def _volta_pequena():
+    tr = Trajeto()
+    for k in range(200):
+        tr.atualizar(k * 0.5, 40.63 + 2e-5 * k, -8.65 + 1e-5 * k)
+        if k in (50, 120):
+            tr.evento(k * 0.5, "atencao" if k == 50 else "perigo", "VEICULO ATRAS A 9 m (< 12 m)")
+    return tr
+
+
+def test_quadro_do_mapa_da_volta():
+    from percecao import mapa
+    tr = _volta_pequena()
+    img = mapa.quadro(tr, 640, 360)
+    assert img.shape == (360, 640, 3) and img.dtype == np.uint8
+    azul = (np.abs(img[:, 200:].astype(int) - (255, 190, 120)).max(axis=2) < 40)
+    assert azul.sum() > 100                                  # o percurso está lá (BGR)
+    assert mapa.do_resultado([dict(nav=dict(trajeto=tr)), dict(nav=None)]) is tr
+    assert mapa.do_resultado([dict(nav=None)]) is None and mapa.do_resultado([]) is None

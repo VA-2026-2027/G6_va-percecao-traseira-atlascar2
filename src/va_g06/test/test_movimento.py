@@ -126,12 +126,13 @@ def test_marcha_atras_ttc_ao_obstaculo():
 
 
 def test_perigo_com_histerese():
-    """Um único TTC baixo isolado não dá PERIGO; dois seguidos dão."""
+    """Um TTC baixo isolado não dá PERIGO; três seguidos dão."""
     an = AnaliseSeguranca(dict(traseira=True), LPAR)
     estados = []
-    for k, ttc in enumerate([5.0, 0.8, 5.0, 0.8, 0.8, 1.2, 2.0]):
+    for k, ttc in enumerate([5.0, 0.8, 5.0, 0.8, 0.8, 0.8, 1.2, 2.0]):
         res = _res(8.0, ttc=ttc)
         estados.append(an.analisar((H, W), res, k / 15.0)["estado_dist"])
     assert estados[1] != "perigo" and estados[2] != "perigo"
-    assert estados[4] == "perigo" and estados[5] == "perigo"   # 1,2 s < 1,5 x 1 s: mantém
-    assert estados[6] != "perigo"
+    assert estados[4] != "perigo"
+    assert estados[5] == "perigo" and estados[6] == "perigo"   # 1,2 s < 1,5 x 1 s: mantém
+    assert estados[7] != "perigo"

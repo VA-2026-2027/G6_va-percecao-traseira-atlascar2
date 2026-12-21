@@ -22,9 +22,24 @@ portugueses). Os modelos geram-se com treino/treinar_sinais.py.
 
 ReconhecedorSinais(det_pt, cls_pt, pt_pt).detetar(frame) -> {'bb':[...], 'sc':[...], 'tipo':[...]}
 (mesmo formato do detetor clássico, para o resto do pipeline não mudar).
+
+NOME PELA VOTAÇÃO (classe Votacao). Uma imagem só engana: na volta de 21/12, dos 83 sinais
+etiquetados à mão, a regra de cima acertava 37 e trocava 34 (um "estacionamento proibido"
+desbotado saía "D3a Obrigação de contornar..."). Agora, para cada sinal seguido no tempo:
+  - somam-se as probabilidades dos dois classificadores em todas as vistas, só das classes da
+    categoria que o detetor viu (um sinal de perigo não pode dar um limite de velocidade);
+  - a cor e a forma decidem o que os classificadores confundem ou não conhecem: o aro dos
+    C15/C16 (não azul, mesmo desbotado) e a passadeira H7 (azul e quadrada);
+  - sem maioria clara diz-se só a categoria ("Sinal de obrigação").
+Nos mesmos 83: 39 certos, 14 trocados e 30 só com a categoria.
 """
 import json
+import math
+from collections import Counter
 from pathlib import Path
+
+import cv2
+import numpy as np
 
 # 43 classes do GTSRB/GTSDB (índice = ClassId oficial), em português
 NOMES_PT = [
@@ -62,6 +77,108 @@ CATEGORIA = {c: (0 if c in _PROIBICAO else 1 if c in _PERIGO else 2 if c in _OBR
              for c in range(43)}
 
 
+GENERICO = ["Sinal de proibição", "Sinal de perigo", "Sinal de obrigação", "Sinal"]
+# sinais que quase não existem na rua: pesam menos na votação (ganhavam ao D7a das ciclovias)
+RAROS = {"D5c", "D6a", "D7c", "D7d", "D9", "D17"}
+EXTRA_PT = {"H7": "Passagem para peões"}        # reconhecido pela cor e pela forma
+_CATEGORIAS = {"A": (1,), "B": (3,), "C": (0, 3), "D": (2,)}       # letra do código -> detetor
+
+
+def _da_categoria(cod, c):
+    """O código português é possível na categoria c do detetor?"""
+    return (c in _CATEGORIAS.get(cod[0], (0, 1, 2, 3)) or cod in ("C15", "C16")   # azuis por dentro
+            or (c == 1 and cod[:2] in ("B8", "B9")))                              # triângulos
+
+
+def forma_azul(rec, margem=0.15):
+    """(azul por dentro, azul no aro, azul nos cantos, azul em cada diagonal e na horizontal), 0..1, do recorte
+    de um sinal com `margem` de folga à volta da caixa. None com a imagem escura (sem cor)."""
+    im = cv2.resize(rec, (96, 96))
+    if im.mean() < 40:
+        return None
+    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+    m = (hsv[..., 0] >= 92) & (hsv[..., 0] <= 135) & (hsv[..., 1] >= 70)
+    c, r0 = 47.5, 48.0 / (1 + 2 * margem)
+
+    def em(r, a):
+        i = np.clip(np.round(c + r * r0 * np.sin(a)).astype(int), 0, 95)
+        return float(m[i, np.clip(np.round(c + r * r0 * np.cos(a)).astype(int), 0, 95)].mean())
+    volta = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+    k0, k1 = int(c - 0.7 * r0), int(c + 0.7 * r0)
+    quinas = np.pi / 4 + np.arange(4) * np.pi / 2
+    raio = np.concatenate([np.arange(-0.6, -0.25, 0.03), np.arange(0.25, 0.6, 0.03)])
+    return (float(m[k0:k1, k0:k1].mean()), em(0.88, volta),
+            # quadrado (rodado): azul nas quinas e não à volta (senão é o céu atrás do sinal)
+            max(em(1.12, quinas + g) - em(1.25, quinas + np.pi / 4 + g)
+                for g in np.radians(range(-15, 16, 5))),
+            em(raio, np.pi / 4), em(raio, -np.pi / 4), em(raio, 0.0))
+
+
+class Votacao:
+    """Segue os sinais entre imagens (pela posição e categoria) e dá a cada um o código mais
+    votado, o nome da categoria (sem maioria) ou None (não é um sinal)."""
+
+    def __init__(self, peso_pt=0.6, maioria=0.45, vida=0.6, lado_min=18):
+        self.peso_pt, self.maioria, self.vida, self.lado_min = peso_pt, maioria, vida, lado_min
+        self._vivos = []
+
+    def atualizar(self, lidos, t):
+        self._vivos = [s for s in self._vivos if 0 <= t - s["t"] <= self.vida]
+        livres, out = list(self._vivos), []
+        for d in lidos:
+            x, y, w, h = d["bb"]
+            cx, cy = x + w / 2, y + h / 2
+            perto = [(math.hypot(cx - s["cx"], cy - s["cy"]), k) for k, s in enumerate(livres)
+                     if s["c"] == d["c"] and math.hypot(cx - s["cx"], cy - s["cy"]) < max(w, s["w"]) + 8
+                     and 0.6 < w / max(s["w"], 1.0) < 1.7]
+            if perto:
+                s = livres.pop(min(perto)[1])
+            else:
+                s = dict(c=d["c"], votos=Counter(), peso=0.0, formas=[], lados=[])
+                self._vivos.append(s)
+            s.update(cx=cx, cy=cy, w=w, t=t)
+            self._somar(s, d)
+            out.append(self._nome(s))
+        return out
+
+    def _somar(self, s, d):
+        w = min(d["bb"][2], 40.0) / 40.0                 # as vistas maiores valem mais
+        s["peso"] += w
+        pesos = (1 - self.peso_pt, self.peso_pt) if d["g"] and d["p"] else (1.0, 1.0)
+        for i, c in d["g"]:
+            cod = GTSRB_PARA_PT.get(i)
+            if cod and _da_categoria(cod, d["c"]):
+                s["votos"][cod] += w * c * pesos[0]
+        for cod, c in d["p"]:
+            if _da_categoria(cod, d["c"]):
+                s["votos"][cod] += w * c * pesos[1] * (0.4 if cod in RAROS else 1.0)
+        if d["c"] == 2:
+            f = forma_azul(d["rec"])
+            if f is not None:
+                s["formas"] = (s["formas"] + [f])[-60:]
+                s["lados"] = (s["lados"] + [d["bb"][2]])[-60:]
+
+    def _nome(self, s):
+        seta_deitada = False
+        if s["formas"]:
+            dentro, aro, cantos, d1, d2, hor = np.median(s["formas"], axis=0)
+            if dentro < 0.12:
+                return None
+            if dentro >= 0.25 and np.median(s["lados"]) >= self.lado_min:
+                if cantos >= 0.5 and dentro < 0.92 and len(s["formas"]) >= 3:
+                    return "H7"
+                if aro <= 0.12:                          # C16: as duas diagonais cortadas (X)
+                    return "C16" if max(d1, d2) < 0.8 else "C15"
+            seta_deitada = hor < min(d1, d2) - 0.1       # D1a/D1b; no D3a/D3b está na diagonal
+        if s["votos"]:
+            cod, v = s["votos"].most_common(1)[0]
+            if v / s["peso"] >= self.maioria:
+                if seta_deitada and cod in ("D3a", "D3b"):    # o GTSRB não tem o D1a nem o D1b
+                    return {"D3a": "D1a", "D3b": "D1b"}[cod]
+                return cod
+        return GENERICO[s["c"]] if 0 <= s["c"] < 4 else GENERICO[3]
+
+
 class ReconhecedorSinais:
     def __init__(self, det_pt, cls_pt=None, pt_pt=None, conf=0.50, imgsz=1280,
                  conf_cls=0.50, conf_pt=0.80, margem=0.15):
@@ -77,33 +194,44 @@ class ReconhecedorSinais:
         self.conf_pt = conf_pt
         self.conf, self.imgsz = conf, imgsz
         self.conf_cls, self.margem = conf_cls, margem
+        self.votacao = Votacao()
 
-    def detetar(self, frame):
+    def detetar(self, frame, t=None):
+        """Sinais da imagem. Com o instante t, o nome sai da votação ao longo do tempo (Votacao);
+        sem ele, cada imagem decide sozinha."""
         out = {"bb": [], "sc": [], "tipo": []}
+        lidos = self._ler(frame)
+        votos = self.votacao if t is not None else Votacao()
+        for d, tipo in zip(lidos, votos.atualizar(lidos, 0.0 if t is None else t)):
+            if tipo is None:
+                continue                       # azul que não é azul: roda de carro, arbusto...
+            out["bb"].append(d["bb"])
+            out["sc"].append(d["sc"])
+            out["tipo"].append(self._nome_pt(tipo) if tipo in self.nomes_pt or tipo in EXTRA_PT
+                               else tipo)
+        return out
+
+    def _ler(self, frame):
+        """Deteções com o recorte e as 5 classes mais prováveis de cada classificador."""
         r = self.det.predict(frame, imgsz=self.imgsz, conf=self.conf, verbose=False)[0]
-        if r.boxes is None or len(r.boxes) == 0:
-            return out
         h, w = frame.shape[:2]
-        caixas, recortes, idx_rec = [], [], []
-        for i, b in enumerate(r.boxes):
+        out = []
+        for b in (r.boxes if r.boxes is not None else []):
             x1, y1, x2, y2 = [float(v) for v in b.xyxy[0]]
-            caixas.append((x1, y1, x2, y2, int(b.cls[0]), float(b.conf[0])))
-            if self.cls is not None or self.pt is not None:
-                mx, my = (x2 - x1) * self.margem, (y2 - y1) * self.margem
-                rec = frame[max(0, int(y1 - my)):min(h, int(y2 + my)),
-                            max(0, int(x1 - mx)):min(w, int(x2 + mx))]
-                if rec.size:
-                    recortes.append(rec); idx_rec.append(i)
-
-        tipos = [self._nome_det(c) for *_, c, _ in caixas]
-        for i, t in zip(idx_rec, self.classificar(recortes)):
-            if t:
-                tipos[i] = t
-
-        for (x1, y1, x2, y2, _, s), t in zip(caixas, tipos):
-            out["bb"].append([x1, y1, x2 - x1, y2 - y1])
-            out["sc"].append(s)
-            out["tipo"].append(t)
+            mx, my = (x2 - x1) * self.margem, (y2 - y1) * self.margem
+            rec = frame[max(0, int(y1 - my)):min(h, int(y2 + my)),
+                        max(0, int(x1 - mx)):min(w, int(x2 + mx))]
+            if rec.size:
+                out.append(dict(bb=[x1, y1, x2 - x1, y2 - y1], c=int(b.cls[0]), sc=float(b.conf[0]),
+                                rec=rec, g=[], p=[]))
+        recs = [d["rec"] for d in out]
+        top = lambda p: zip(p.probs.top5, p.probs.top5conf)
+        if recs and self.cls is not None:
+            for d, q in zip(out, self.cls.predict(recs, imgsz=64, verbose=False)):
+                d["g"] = [(self._indice_gtsrb(int(i)), float(c)) for i, c in top(q)]
+        if recs and self.pt is not None:
+            for d, q in zip(out, self.pt.predict(recs, imgsz=64, verbose=False)):
+                d["p"] = [(self._codigo_pt(int(i)), float(c)) for i, c in top(q)]
         return out
 
     def classificar(self, recortes):
@@ -128,17 +256,13 @@ class ReconhecedorSinais:
                     out[k] = NOMES_PT[gi] if 0 <= gi < len(NOMES_PT) else None
         return out
 
-    def _nome_det(self, c):
-        nome = self.det.names.get(c, str(c)) if isinstance(self.det.names, dict) else self.det.names[c]
-        return f"sinal ({nome})"
-
     def _codigo_pt(self, i):
         """pasta '012_C13-50__limite...' -> 'C13-50'."""
         pasta = str(self.pt.names[i])
         return pasta.split("_", 1)[1].split("__")[0] if "__" in pasta else pasta
 
     def _nome_pt(self, cod):
-        nome = self.nomes_pt.get(cod)
+        nome = self.nomes_pt.get(cod) or EXTRA_PT.get(cod)
         return f"{cod} {nome}" if nome else cod
 
     def _indice_gtsrb(self, i):

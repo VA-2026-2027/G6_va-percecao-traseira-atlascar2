@@ -23,6 +23,13 @@
   <xacro:arg name="cam_roll" default="0.0"/>
   <xacro:arg name="cam_pitch" default="0.0"/>
   <xacro:arg name="cam_yaw" default="3.14159"/>
+  <!-- LiDAR: por omissão a calibração do G04; o .env (VELO_X ... VELO_YAW) dá a da montagem atual -->
+  <xacro:arg name="velo_x" default="-1.12"/>
+  <xacro:arg name="velo_y" default="0.45"/>
+  <xacro:arg name="velo_z" default="1.45"/>
+  <xacro:arg name="velo_roll" default="-0.262"/>
+  <xacro:arg name="velo_pitch" default="-0.027"/>
+  <xacro:arg name="velo_yaw" default="1.7951958020513104"/>
   <xacro:arg name="malhas" default="package://va_g06/urdf/meshes"/>
   <xacro:property name="malhas" value="$(arg malhas)"/>
 
@@ -75,7 +82,7 @@
   <joint name="base_link_to_velodyne" type="fixed">
     <parent link="base_link"/>
     <child link="velodyne"/>
-    <origin xyz="-1.12 0.45 1.45" rpy="-0.262 -0.027 1.7951958020513104"/>
+    <origin xyz="$(arg velo_x) $(arg velo_y) $(arg velo_z)" rpy="$(arg velo_roll) $(arg velo_pitch) $(arg velo_yaw)"/>
   </joint>
 
   <!-- G7: IMU (eixos X baixo, Y trás, Z esquerda) e antena GNSS -->

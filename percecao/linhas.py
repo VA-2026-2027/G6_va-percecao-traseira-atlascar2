@@ -64,6 +64,10 @@ PARAMS = dict(
                           #   para a MESMA câmara noutra resolução (o nó ROS recebe 1280x720 do
                           #   usb_cam): a câmara está fixa, por isso a inclinação não muda.
                           #   INCLINACAO_ATLASCAR2 vem do horizonte medido a 640x480 (~8°).
+    # montagem da câmara (percecao/montagem.py). Tudo a zero = ao centro e alinhada com o carro
+    guinada=0.0,          # graus: para onde aponta, + = para a esquerda da imagem
+    rolamento=0.0,        # graus: rotação em torno do eixo ótico (roll do URDF)
+    lateral=0.0,          # m: y da câmara no base_link (+ = lado esquerdo do carro)
     horizonte_ini=0.52,   # valor inicial, até haver estimativa pelo ponto de fuga
     v_base=0.92,          # linha mais baixa usada (fração da altura): corta capô / OSD
     frac_topo=0.20,       # topo da vista: 20% do caminho do horizonte até à base
@@ -140,10 +144,11 @@ def inclinacao_de_horizonte(frac, W, H, hfov=66.0):
     return math.degrees(math.atan((H / 2.0 - frac * H) / f))
 
 
-def horizonte_de_inclinacao(inclinacao, W, H, hfov=66.0):
-    """Linha do horizonte (píxel v) de uma câmara inclinada `inclinacao` graus para baixo."""
+def horizonte_de_inclinacao(inclinacao, W, H, hfov=66.0, rolamento=0.0):
+    """Linha do horizonte (píxel v, na coluna do meio) de uma câmara inclinada `inclinacao`
+    graus para baixo e rodada `rolamento` graus em torno do eixo ótico."""
     f = (W / 2.0) / math.tan(math.radians(hfov) / 2.0)
-    return H / 2.0 - f * math.tan(math.radians(inclinacao))
+    return H / 2.0 - f * math.tan(math.radians(inclinacao)) / math.cos(math.radians(rolamento))
 
 
 def horizonte_fixo(W, H, p):
@@ -156,7 +161,8 @@ def horizonte_fixo(W, H, p):
     if fixo is not None:
         return fixo * H
     if p.get("inclinacao") is not None:
-        return round(horizonte_de_inclinacao(float(p["inclinacao"]), W, H, p["hfov"]) / 2.0) * 2.0
+        return round(horizonte_de_inclinacao(float(p["inclinacao"]), W, H, p["hfov"],
+                                              float(p.get("rolamento", 0.0))) / 2.0) * 2.0
     return None
 
 
@@ -169,18 +175,27 @@ INCLINACAO_ATLASCAR2 = round(inclinacao_de_horizonte(PARAMS["horizonte_conhecido
 def chave_ipm(W, H, y_h, p):
     """Tupla com tudo o que define a vista de cima (serve de chave de cache)."""
     return (int(W), int(H), int(round(y_h)), float(p["hfov"]), float(p["altura"]),
-            float(p["v_base"]), float(p["frac_topo"]), int(p["bev_w"]), int(p["bev_h"]))
+            float(p["v_base"]), float(p["frac_topo"]), int(p["bev_w"]), int(p["bev_h"]),
+            float(p.get("guinada", 0.0)), float(p.get("rolamento", 0.0)), float(p.get("lateral", 0.0)))
 
 
 @lru_cache(maxsize=16)
 def geometria(chave):
     """Modelo pinhole com chão plano (como monoCamera + birdsEyeView do MATLAB).
-    Devolve (g, mapx, mapy, valido): g = parâmetros; mapas para cv2.remap."""
-    W, H, y_h, hfov, altura, v_base, frac_topo, bw, bh = chave
+    Devolve (g, mapx, mapy, valido): g = parâmetros; mapas para cv2.remap.
+    O chão (x, y) é o do CARRO: x para trás a partir do pé da câmara, y para a esquerda da
+    imagem a partir do EIXO do carro (y = -y do base_link), seja qual for a pose da câmara."""
+    W, H, y_h, hfov, altura, v_base, frac_topo, bw, bh, guinada, rolamento, lateral = chave
     f = (W / 2.0) / math.tan(math.radians(hfov) / 2.0)
     cx, cy = W / 2.0, H / 2.0
-    teta = math.atan2(cy - y_h, f)            # inclinação (positivo = a olhar para baixo)
+    cr, sr = math.cos(math.radians(rolamento)), math.sin(math.radians(rolamento))
+    cg, sg = math.cos(math.radians(guinada)), math.sin(math.radians(guinada))
+    teta = math.atan2((cy - y_h) * cr, f)     # inclinação (positivo = a olhar para baixo)
     c, s = math.cos(teta), math.sin(teta)
+    # eixos da câmara (frente, esquerda, cima) em colunas, no referencial do chão: Rz·Ry·Rx
+    R = ((cg * c, cg * s * sr - sg * cr, cg * s * cr + sg * sr),
+         (sg * c, sg * s * sr + cg * cr, sg * s * cr - cg * sr),
+         (-s, c * sr, c * cr))
 
     def x_de_v(v):                            # distância ao chão vista na linha v
         t = (v - cy) / f
@@ -194,13 +209,11 @@ def geometria(chave):
     xs = np.linspace(x_far, x_near, bh)        # linha 0 = longe, última = junto ao carro
     ys = np.linspace(lado, -lado, bw)          # coluna 0 = esquerda da imagem
     xx, yy = np.meshgrid(xs, ys, indexing="ij")
-    zc = xx * c + altura * s
-    u = cx - f * yy / zc
-    v = cy + f * (altura * c - xx * s) / zc
-    valido = (u >= 0) & (u <= W - 1) & (v >= 0) & (v <= H - 1)
-    g = dict(W=W, H=H, f=f, cx=cx, cy=cy, c=c, s=s, h=altura, y_h=y_h,
+    g = dict(W=W, H=H, f=f, cx=cx, cy=cy, c=c, s=s, h=altura, y_h=y_h, R=R, lateral=lateral,
+             guinada=guinada, tan_rol=sr / cr, chave=tuple(chave),
              x_near=x_near, x_far=x_far, lado=lado, bw=bw, bh=bh,
              ppm=(bw - 1) / (2.0 * lado))
+    u, v, valido = projetar_chao(xx, yy, g)
     return g, u.astype(np.float32), v.astype(np.float32), valido
 
 
@@ -213,22 +226,40 @@ def geometria_da_imagem(W, H, lin, p):
     return geometria(chave_ipm(W, H, y_h, p))[0]
 
 
-def veic_para_img(x, y, g):
-    """Ponto no chão (x à frente da câmara, y à esquerda) -> píxel (u, v)."""
-    zc = x * g["c"] + g["h"] * g["s"]
-    return g["cx"] - g["f"] * y / zc, g["cy"] + g["f"] * (g["h"] * g["c"] - x * g["s"]) / zc
+def veic_para_img(x, y, g, z=0.0):
+    """Ponto (x atrás do pé da câmara, y à esquerda da imagem a partir do eixo do carro, z acima
+    do chão) -> píxel (u, v). Aceita arrays."""
+    R, yy, zz = g["R"], y + g["lateral"], z - g["h"]
+    a = x * R[0][0] + yy * R[1][0] + zz * R[2][0]          # para a frente da câmara
+    b = x * R[0][1] + yy * R[1][1] + zz * R[2][1]          # para a esquerda
+    c = x * R[0][2] + yy * R[1][2] + zz * R[2][2]          # para cima
+    return g["cx"] - g["f"] * b / a, g["cy"] - g["f"] * c / a
+
+
+def projetar_chao(xx, yy, g):
+    """Mapas (u, v) dos pontos do chão e os que caem dentro da imagem (à frente da câmara)."""
+    u, v = veic_para_img(xx, yy, g)
+    R = g["R"]
+    frente = xx * R[0][0] + (yy + g["lateral"]) * R[1][0] - g["h"] * R[2][0] > 0.05
+    return u, v, frente & (u >= 0) & (u <= g["W"] - 1) & (v >= 0) & (v <= g["H"] - 1)
+
+
+def horizonte_em(u, g):
+    """Linha (v) do horizonte na coluna u (com a câmara rodada, não é horizontal)."""
+    return g["y_h"] - g["tan_rol"] * (u - g["cx"])
 
 
 def img_para_chao(u, v, g):
-    """Inverso de veic_para_img: píxel (u, v) -> ponto no chão (x à frente, y à esq.).
-    Só faz sentido abaixo do horizonte (v > y_h). Devolve (x, y) em metros."""
-    t = (v - g["cy"]) / g["f"]
-    den = t * g["c"] + g["s"]
-    if den <= 1e-6:
+    """Inverso de veic_para_img: píxel (u, v) -> ponto no chão (x, y), em metros.
+    Só faz sentido abaixo do horizonte: acima dele devolve (inf, 0)."""
+    b, c = (g["cx"] - u) / g["f"], (g["cy"] - v) / g["f"]
+    R = g["R"]
+    dz = R[2][0] + b * R[2][1] + c * R[2][2]
+    if dz >= -1e-6:
         return float("inf"), 0.0
-    x = g["h"] * (g["c"] - t * g["s"]) / den
-    zc = x * g["c"] + g["h"] * g["s"]
-    return float(x), float(-(u - g["cx"]) * zc / g["f"])
+    k = -g["h"] / dz
+    return (float(k * (R[0][0] + b * R[0][1] + c * R[0][2])),
+            float(k * (R[1][0] + b * R[1][1] + c * R[1][2]) - g["lateral"]))
 
 
 def lateral_da_linha(seg, x, g):
@@ -365,7 +396,7 @@ class DetetorLinhas:
             espaçadas com regularidade, ao longo de >= 1.2 m de profundidade;
           - linha de paragem: barra clara TRANSVERSAL >= 1.6 m de comprimento e
             0.15-0.7 m de espessura.
-        Confirmação temporal (2 das últimas 4 frames) para não piscar."""
+        Confirmação temporal (3 das últimas 5 frames) para não piscar."""
         bh, bw = branco.shape
         ppm = g["ppm"]                                             # px/m (lateral)
         ppm_r = (bh - 1.0) / max(g["x_far"] - g["x_near"], 1e-6)   # px/m (profundidade)
@@ -373,10 +404,14 @@ class DetetorLinhas:
         vals = branco[dentro]
         achados = []
         if vals.size > 500:
-            thr = max(150.0, float(np.percentile(vals, 85)), float(vals.mean() + 1.5 * vals.std()))
-            claro = (branco >= thr) & dentro
-            claro = cv2.morphologyEx(claro.astype(np.uint8), cv2.MORPH_OPEN,
-                                     np.ones((3, 3), np.uint8)) > 0
+            thr = max(float(np.percentile(vals, 85)), float(vals.mean() + 1.5 * vals.std()))
+            # com uma passadeira grande à vista a tinta é boa parte da imagem e esse limiar passava
+            # dos 255 (nada era branco): para as barras da passadeira, nunca acima de 85 % do
+            # caminho do asfalto à tinta. A linha de paragem é pequena e fica com o limiar alto
+            asfalto, tinta = np.percentile(vals, (25, 99))
+            limpa = lambda lim: cv2.morphologyEx(((branco >= max(150.0, lim)) & dentro).astype(np.uint8),
+                                                 cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+            claro = limpa(min(thr, float(asfalto + 0.85 * (tinta - asfalto))))
             # ---- passadeira: barras longitudinais repetidas ----
             lmin, lmax = 0.3 * ppm, 0.9 * ppm
             linha_zebra = np.zeros(bh, bool)
@@ -393,15 +428,21 @@ class DetetorLinhas:
                 gaps = np.diff(cen)
                 if gaps.min() > 0.6 * ppm and gaps.std() < 0.35 * gaps.mean():
                     linha_zebra[r] = True
+                    # entre as barras vê-se asfalto (num reflexo no chão molhado o meio também é claro)
+                    meio = ((cf[sel][:-1] + ci[sel][1:]) / 2.0).astype(int)
+                    if np.median(branco[r, meio]) > asfalto + 0.35 * (tinta - asfalto):
+                        linha_zebra[r] = False
+                        continue
                     extremos[r] = (int(ci[sel].min()), int(cf[sel].max()))
             for r0, r1 in _corridas(linha_zebra, int(0.25 * ppm_r)):
                 if r1 - r0 >= 1.2 * ppm_r:
                     cs = [extremos[r] for r in range(r0, r1) if r in extremos]
-                    c0 = int(np.median([c[0] for c in cs]))
-                    c1 = int(np.median([c[1] for c in cs]))
+                    # a primeira e a última barra: a mediana deixava de fora parte da passadeira
+                    c0 = int(np.percentile([c[0] for c in cs], 10))
+                    c1 = int(np.percentile([c[1] for c in cs], 90))
                     achados.append(("passadeira", r0, r1, c0, c1))
             # ---- linha de paragem: barra transversal ----
-            comp = cv2.morphologyEx(claro.astype(np.uint8), cv2.MORPH_OPEN,
+            comp = cv2.morphologyEx(limpa(thr).astype(np.uint8), cv2.MORPH_OPEN,
                                     np.ones((1, max(3, int(1.6 * ppm))), np.uint8)) > 0
             linhas_t = comp.sum(1) >= 1.6 * ppm
             for r0, r1 in _corridas(linhas_t, 1):
@@ -414,17 +455,30 @@ class DetetorLinhas:
         # várias barras transversais seguidas = passadeira vista de lado (as barras de
         # uma zebra também são transversais quando a câmara olha na diagonal)
         barras = sorted([a for a in achados if a[0] == "linha_paragem"], key=lambda a: a[1])
-        if len(barras) >= 2 and (barras[-1][1] - barras[0][2]) <= 4.0 * ppm_r:
+        vao = (barras[-1][1] - barras[0][2]) / ppm_r if barras else 0.0
+        if len(barras) >= 3 and vao > 8.0:          # três linhas de paragem espalhadas: são reflexos
+            achados = [a for a in achados if a[0] != "linha_paragem"]
+        elif len(barras) >= 2 and vao <= (4.0 if len(barras) == 2 else 8.0):
             achados = [a for a in achados if a[0] != "linha_paragem"]
             achados.append(("passadeira", barras[0][1], barras[-1][2],
                             min(a[3] for a in barras), max(a[4] for a in barras)))
+        # duas zebras quase juntas são a mesma, e ao longe uma linha de paragem não se distingue
+        zebras = sorted((a for a in achados if a[0] == "passadeira"), key=lambda a: a[1])
+        achados = [a for a in achados if a[0] != "passadeira"
+                   and g["x_far"] - a[2] / ppm_r <= 12.0]
+        for z in zebras:
+            u = achados[-1] if achados and achados[-1][0] == "passadeira" else None
+            if u is not None and z[1] - u[2] <= 2.0 * ppm_r:
+                achados[-1] = ("passadeira", u[1], max(u[2], z[2]), min(u[3], z[3]), max(u[4], z[4]))
+            else:
+                achados.append(z)
         self._marc_brutas = list(achados)
         saida = []
         for tipo in ("passadeira", "linha_paragem"):
-            h = self._hist_marc.setdefault(tipo, deque(maxlen=4))
+            h = self._hist_marc.setdefault(tipo, deque(maxlen=5))
             atual = [a for a in achados if a[0] == tipo]
             h.append(bool(atual))
-            if atual and sum(h) >= 2:
+            if atual and sum(h) >= 3:
                 for _, r0, r1, c0, c1 in atual:
                     cant = [(r0, c0), (r0, c1), (r1, c1), (r1, c0)]
                     pts = [[float(v) for v in bev_para_img(r, c, g)] for r, c in cant]
@@ -781,19 +835,14 @@ def _ipm_largo(chave, lado, longe, bw=160, bh=160):
     xs = np.linspace(longe, g["x_near"], bh)
     ys = np.linspace(lado, -lado, bw)
     xx, yy = np.meshgrid(xs, ys, indexing="ij")
-    zc = xx * g["c"] + g["h"] * g["s"]
-    u = g["cx"] - g["f"] * yy / zc
-    v = g["cy"] + g["f"] * (g["h"] * g["c"] - xx * g["s"]) / zc
-    valido = (u >= 0) & (u <= g["W"] - 1) & (v >= 0) & (v <= g["H"] - 1) & (zc > 0)
+    u, v, valido = projetar_chao(xx, yy, g)
     return u.astype(np.float32), v.astype(np.float32), valido, xs, ys
 
 
 def _bermas(frame, excluir, g, p):
     """Lateral (m) da divisória estimada às distâncias _XS_DIV, ou None."""
     lado, longe = p["estrada_lado"], p["estrada_longe"]
-    mx, my, valido, xs, ys = _ipm_largo(tuple(chave_ipm(g["W"], g["H"], g["y_h"], dict(
-        hfov=math.degrees(2 * math.atan((g["W"] / 2.0) / g["f"])), altura=g["h"],
-        v_base=p["v_base"], frac_topo=p["frac_topo"], bev_w=g["bw"], bev_h=g["bh"]))), lado, longe)
+    mx, my, valido, xs, ys = _ipm_largo(g["chave"], lado, longe)
     bev = cv2.remap(frame, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
     bh, bw = valido.shape
     carros = np.zeros(valido.shape, bool)

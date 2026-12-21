@@ -16,6 +16,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+from va_g06.urdf_camara import POSE_LIDAR, POSE_OMISSAO, pose_do_ambiente
+
 
 def generate_launch_description():
     share = get_package_share_directory("va_g06")
@@ -25,6 +27,9 @@ def generate_launch_description():
     # a imagem que a perceção e a visualização subscrevem (a mesma para as duas)
     imagem = {"image_topic": ParameterValue(LaunchConfiguration("image_topic"), value_type=str),
               "comprimida": ParameterValue(LaunchConfiguration("comprimida"), value_type=bool)}
+    # a montagem dos sensores no carro, do .env (a mesma do URDF)
+    camara = {"camara": pose_do_ambiente(POSE_OMISSAO)}
+    lidar = {"lidar_pose": pose_do_ambiente(POSE_LIDAR)}
     return LaunchDescription([
         arg("namespace", default_value="/g06"),
         arg("modelo", default_value="modelos/yolo11m.pt", description="sem GPU: modelos/yolo11n.pt"),
@@ -38,14 +43,14 @@ def generate_launch_description():
         arg("rota", default_value="", description="CSV lat,lon da rota global (G7)"),
         arg("pasta_mapa", default_value="", description="grava aqui o mapa da volta ao terminar"),
         Node(package="va_g06", executable="percecao", name="percecao", namespace=ns,
-             parameters=[cfg, imagem, {"modelo": ParameterValue(LaunchConfiguration("modelo"), value_type=str),
+             parameters=[cfg, imagem, camara, lidar, {"modelo": ParameterValue(LaunchConfiguration("modelo"), value_type=str),
                                "imgsz": ParameterValue(LaunchConfiguration("imgsz"), value_type=int),
                                "dispositivo": ParameterValue(LaunchConfiguration("dispositivo"), value_type=str),
                                "rota": ParameterValue(LaunchConfiguration("rota"), value_type=str),
                                "use_sim_time": LaunchConfiguration("use_sim_time")}],
              output="screen", emulate_tty=True),
         Node(package="va_g06", executable="visualizador", name="visualizador", namespace=ns,
-             parameters=[cfg, imagem, {"use_sim_time": LaunchConfiguration("use_sim_time"),
+             parameters=[cfg, imagem, camara, {"use_sim_time": LaunchConfiguration("use_sim_time"),
                                        "pasta_mapa": ParameterValue(LaunchConfiguration("pasta_mapa"),
                                                                     value_type=str)}],
              output="screen", emulate_tty=True),

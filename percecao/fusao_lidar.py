@@ -17,7 +17,7 @@ O que fica de cada sensor (estudado na volta 5 e na geometria das duas instalaç
               câmara não vê o chão a menos de ~1,5 m do para-choques): entram como
               obstáculos, com seguimento e TTC próprios.
   SÓ CÂMARA   dentro do alcance do LiDAR e sem confirmação: baixa a confiança (o perigo
-              precisa de 3 confirmações seguidas em vez de 2).
+              precisa de 5 confirmações seguidas em vez de 2).
 
 ASSOCIAÇÃO: cada objeto do LiDAR (caixa no base_footprint) é projetado na imagem pelo modelo
 da câmara (pegada da caixa no chão -> colunas u da imagem). Custo = 1 - sobreposição
@@ -36,7 +36,7 @@ import math
 import numpy as np
 
 from .aproximacao import declive_robusto
-from .linhas import img_para_chao, veic_para_img
+from .linhas import horizonte_em, img_para_chao, veic_para_img
 
 PARAMS = dict(
     camara_xy=(-0.50, 0.0),     # m: posição da câmara no base_link (CAM_X, CAM_Y)
@@ -45,18 +45,27 @@ PARAMS = dict(
     sobrep_min=0.25,            # fração mínima de sobreposição horizontal na imagem
     tol_dist=(2.0, 0.25),       # m: tolerância da distância = max(a, b x distância monocular)
     custo_max=1.6,
+    # distância pelos pontos do LiDAR que caem dentro da caixa da câmara, quando o G04 não
+    # classificou o objeto (na volta de 21/12: 3 em cada 4 carros perto, sobretudo estacionados
+    # em fila, que ele junta ou rejeita pelas dimensões)
+    pontos_min=5,               # pontos do grupo escolhido
+    salto_grupo=0.8,            # m: intervalo na distância que separa dois objetos
     # seguimento dos objetos só do LiDAR
     gate=2.0,                   # m: associação entre nuvens seguidas
     janela_vel=1.5, min_duracao_vel=0.4,
     vida=0.6,                   # s sem ser visto até ser esquecido
     # nuvem de obstáculos para o estacionamento: o que está acima disto (ramos, tetos) passa
     # por cima do carro (1,61 m de altura)
+    # e abaixo do outro são restos do chão que a segmentação deixou passar (no estacionamento de
+    # 21/12 davam "obstáculo a 0,9 m" num passeio livre); um lancil também não toca no para-choques
+    nuvem_z_min=0.15,
     nuvem_z_max=2.0,            # m acima do chão (base_footprint)
     # "peão" do G04 que a câmara devia ver e não vê: o G04 classifica só pelas dimensões e
     # postes ou pilaretes com a altura de uma pessoa passam por peões. Se o YOLO não vê pessoa
     # nenhuma ali durante n_sem_camara imagens, passa a obstáculo (sem os avisos de peão; o
     # estacionamento continua a contar com ele pela nuvem)
     camara_ve=(2.0, 15.0),      # m (à frente da câmara) onde o YOLO vê bem uma pessoa
+    peao_largura_min=0.25,      # m: os ombros de uma pessoa dão mais do que isto, mesmo de lado
     n_sem_camara=8,             # imagens (~0,5 s a 15 fps)
     brilho_min=40.0,            # nível médio (0-255) abaixo do qual a imagem não desmente o LiDAR
 )
@@ -120,7 +129,7 @@ class FusaoLidar:
         """Antes da segurança: escreve em cada grupo da câmara 'dist_lidar', 'lat_lidar' e
         'confirmado', e devolve res['lidar'] = dict(objetos, so_lidar, nuvem_xy, nuvem_z, ativo)."""
         p = self.p
-        out = dict(ativo=False, objetos=[], so_lidar=[], nuvem_xy=None, nuvem_z=None)
+        out = dict(ativo=False, objetos=[], so_lidar=[], nuvem_xy=None, nuvem_z=None, camara=bool(camara))
         for grupo in ("veic", "duas_rodas", "peoes"):
             gr = res.get(grupo)
             if gr:
@@ -129,7 +138,9 @@ class FusaoLidar:
         res["lidar"] = out
         # a nuvem de obstáculos (estacionamento) não depende da lista de objetos
         if self._nuvem is not None and self._t_nuvem is not None and abs(t - self._t_nuvem) <= p["atraso_max"]:
-            nuv = self._nuvem[self._nuvem[:, 2] <= p["nuvem_z_max"]] if self._nuvem.shape[1] > 2 else self._nuvem
+            nuv = self._nuvem
+            if nuv.shape[1] > 2:
+                nuv = nuv[(nuv[:, 2] >= p["nuvem_z_min"]) & (nuv[:, 2] <= p["nuvem_z_max"])]
             out["nuvem_xy"] = nuv[:, :2] - (v_ego * (t - self._t_nuvem) if v_ego else 0.0, 0.0)
             out["nuvem_z"] = nuv[:, 2] if nuv.shape[1] > 2 else None      # altura ao chão
         if self._t_objs is None or abs(t - self._t_objs) > p["atraso_max"]:
@@ -189,6 +200,7 @@ class FusaoLidar:
             gr, o = res[grupo], objs[j]
             gr["dist_lidar"][i], gr["lat_lidar"][i], gr["confirmado"][i] = o["X"], o["Y"], True
             o["camara"] = (grupo, i)
+        self._distancia_pela_nuvem(res, mono, objs, usados_l, v_ego, t, g)
         # câmara dentro do alcance do LiDAR e sem par: não confirmado
         x0, x1, y0, y1 = p["alcance"]
         for grupo in ("veic", "duas_rodas", "peoes"):
@@ -210,6 +222,53 @@ class FusaoLidar:
         # os que só o LiDAR vê: seguimento próprio (os IDs do G04 mudam de nuvem para nuvem)
         out["so_lidar"] = self._seguir(t, [o for j, o in enumerate(objs) if j not in usados_l])
         return out
+
+    def _distancia_pela_nuvem(self, res, mono, objs, usados_l, v_ego, t, g):
+        """Deteções da câmara sem par no G04: a distância é a do grupo de pontos do LiDAR dentro
+        da caixa que melhor bate com a distância monocular. Acrescenta a usados_l os objetos do
+        G04 que são o mesmo (para não aparecerem também como "só LiDAR")."""
+        p = self.p
+        if self._nuvem is None or self._nuvem.shape[1] < 3 or abs(t - self._t_nuvem) > p["atraso_max"]:
+            return
+        n = self._nuvem
+        n = n[(n[:, 2] >= p["nuvem_z_min"]) & (n[:, 2] <= p["nuvem_z_max"])]
+        cx, cy = p["camara_xy"]
+        X = cx - (n[:, 0] - (v_ego * (t - self._t_nuvem) if v_ego else 0.0))
+        Y = cy - n[:, 1]
+        k = X > 0.8
+        X, Y, Z = X[k], Y[k], n[k, 2]
+        if len(X) < p["pontos_min"]:
+            return
+        u, v = veic_para_img(X, Y, g, Z)
+        for grupo in ("veic", "duas_rodas", "peoes"):
+            gr = res.get(grupo) or {}
+            for i, (x, y, w, h) in enumerate(gr.get("bb", [])):
+                d_mono = mono[(grupo, i)][0]
+                if gr["confirmado"][i] or d_mono is None or not math.isfinite(d_mono):
+                    continue
+                m = np.flatnonzero((u > x + 0.1 * w) & (u < x + 0.9 * w) & (v > y) & (v < y + h))
+                if len(m) < p["pontos_min"]:
+                    continue
+                m = m[np.argsort(X[m])]
+                grupos = np.split(m, np.flatnonzero(np.diff(X[m]) > p["salto_grupo"]) + 1)
+                tol = max(p["tol_dist"][0], p["tol_dist"][1] * d_mono)
+                cortada = y + h >= g["H"] - 3          # a base saiu da imagem: está mais perto
+                melhor = None
+                for q in grupos:
+                    if len(q) < max(p["pontos_min"], 0.15 * len(m)):
+                        continue
+                    d = float(np.percentile(X[q], 10))
+                    erro = max(0.0, d - d_mono) if cortada else abs(d - d_mono)
+                    if erro <= tol and (melhor is None or erro < melhor[0]):
+                        melhor = (erro, d, q)
+                if melhor is None:
+                    continue
+                _, d, q = melhor
+                y0, y1 = np.percentile(Y[q], (5, 95))
+                gr["dist_lidar"][i], gr["lat_lidar"][i], gr["confirmado"][i] = d, float(y0 + y1) / 2, True
+                for j, o in enumerate(objs):
+                    if j not in usados_l and abs(o["X"] - d) < 1.5 and y0 - 1.0 <= o["Y"] <= y1 + 1.0:
+                        usados_l.add(j)
 
     def _seguir(self, t, objs):
         p = self.p
@@ -236,6 +295,10 @@ class FusaoLidar:
             poste = tr.get("poste", False) or sem_cam >= p["n_sem_camara"]
             tr = dict(x=o["x"], y=o["y"], t=t, hist=hist, sem_cam=sem_cam, poste=poste)
             self._trilhos[melhor] = tr
+            # um "peão" onde a câmara vê bem e não vê ninguém: até se decidir não dá aviso
+            o = dict(o, por_confirmar=bool(o.get("em_vista")) and not poste)
+            if o["classe"] == "peao" and max(o["dimensoes"][:2]) < p["peao_largura_min"]:
+                poste = True              # fino demais: um tubo, um poste, um resto de parede
             if poste:                     # a câmara não vê pessoa nenhuma ali: é um obstáculo
                 o = dict(o, classe_g04=o["classe"], classe="obstaculo")
             vrel = None
@@ -251,7 +314,7 @@ class FusaoLidar:
 def _monocular(bb, g):
     """(X, Y) no chão da base da caixa, pelo modelo da câmara; (None, None) sem chão."""
     x, y, w, h = bb
-    if y + h <= g["y_h"] + 3:
+    if y + h <= horizonte_em(x + w / 2.0, g) + 3:
         return None, None
     X, Y = img_para_chao(x + w / 2.0, min(y + h, g["H"] - 1.0), g)
     return (X, Y) if math.isfinite(X) and X > 0 else (None, None)

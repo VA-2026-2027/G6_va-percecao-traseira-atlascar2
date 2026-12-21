@@ -354,7 +354,7 @@ class Trabalhador(QtCore.QThread):
         app._graficos(stats, False, cfg.limiar_risco, pasta=pasta)
         self.terminado.emit(dict(fonte=fonte, resultados=resultados, stats=stats, pasta=pasta,
                                  video=video, dt=dt, cfg=cfg, cancelado=self._parar,
-                                 caminho=self.caminho))
+                                 caminho=self.caminho, estacionamento=estacionamento))
 
 
 # ============================================================================
@@ -504,12 +504,16 @@ class Janela(QtWidgets.QMainWindow):
         else:
             self.lbl_qual.setText("YOLO11m a 1280 px — apanha objetos pequenos (precisa de GPU)")
 
+    def _recentes(self):
+        rec = self.cfg.value("recentes", []) or []
+        return [rec] if isinstance(rec, str) else list(rec)   # o Qt devolve uma lista de 1 como texto
+
     def _atualizar_recentes(self):
         while self.caixa_recentes.count():
             w = self.caixa_recentes.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        rec = [r for r in (self.cfg.value("recentes", []) or []) if os.path.exists(r)][:4]
+        rec = [r for r in self._recentes() if os.path.exists(r)][:4]
         if not rec:
             return
         self.caixa_recentes.addWidget(rotulo("Recentes:", "muted"))
@@ -624,7 +628,7 @@ class Janela(QtWidgets.QMainWindow):
                      ("gravar_video", str(op["gravar_video"]).lower()),
                      ("estacionamento", str(op["estacionamento"]).lower())):
             self.cfg.setValue(k, v)
-        rec = [self.caminho] + [r for r in (self.cfg.value("recentes", []) or []) if r != self.caminho]
+        rec = [self.caminho] + [r for r in self._recentes() if r != self.caminho]
         self.cfg.setValue("recentes", rec[:6])
 
         self._fechar_fonte()
@@ -732,7 +736,18 @@ class Janela(QtWidgets.QMainWindow):
         self.lbl_det.setTextFormat(QtCore.Qt.RichText)
         self.lbl_det.setStyleSheet("line-height: 150%; color: #c9ceda;")
         dl.addWidget(self.lbl_det)
-        lay.addWidget(det)
+        dl.addStretch(1)
+        # o mapa da volta (só com GNSS): clicar abre o mapa interativo
+        self.lbl_mapa = QtWidgets.QLabel()
+        self.lbl_mapa.setAlignment(QtCore.Qt.AlignCenter)
+        self.lbl_mapa.setCursor(QtCore.Qt.PointingHandCursor)
+        self.lbl_mapa.setToolTip("Mapa da volta: clicar para abrir o mapa interativo")
+        self.lbl_mapa.mousePressEvent = lambda e: self._abrir_mapa()
+        meio = QtWidgets.QHBoxLayout()
+        meio.setSpacing(12)
+        meio.addWidget(det, 1)
+        meio.addWidget(self.lbl_mapa)
+        lay.addLayout(meio)
         lay.addStretch(1)
 
         bts = QtWidgets.QHBoxLayout()
@@ -742,8 +757,9 @@ class Janela(QtWidgets.QMainWindow):
         self.bt_graf = QtWidgets.QPushButton("📈  Gráficos")
         self.bt_pasta = QtWidgets.QPushButton("📂  Pasta dos resultados")
         self.bt_video = QtWidgets.QPushButton("🎬  Vídeo anotado")
+        self.bt_mapa = QtWidgets.QPushButton("🗺  Mapa da volta")
         self.bt_nova = QtWidgets.QPushButton("＋  Nova análise")
-        for b in (self.bt_player, self.bt_graf, self.bt_pasta, self.bt_video):
+        for b in (self.bt_player, self.bt_graf, self.bt_mapa, self.bt_pasta, self.bt_video):
             b.setCursor(QtCore.Qt.PointingHandCursor)
             bts.addWidget(b)
         bts.addStretch(1)
@@ -753,6 +769,7 @@ class Janela(QtWidgets.QMainWindow):
         self.bt_player.clicked.connect(self._abrir_player)
         self.bt_graf.clicked.connect(self._abrir_graficos)
         self.bt_pasta.clicked.connect(lambda: _abrir(self.res["pasta"]))
+        self.bt_mapa.clicked.connect(self._abrir_mapa)
         self.bt_video.clicked.connect(lambda: _abrir(self.res["video"]))
         self.bt_nova.clicked.connect(self._nova)
         lay.addLayout(bts)
@@ -810,15 +827,25 @@ class Janela(QtWidgets.QMainWindow):
                                  else "Análise concluída")
         nome = os.path.basename(r["caminho"].rstrip("/").rstrip(os.sep))
         self.lbl_res_sub.setText(f"{nome}  ·  {_duracao(r['dt'])} ({fps:.1f} imagens/s)")
+        self.bt_mapa.setVisible(os.path.isfile(os.path.join(r["pasta"], "mapa_volta.html")))
+        from . import mapa
+        tr = mapa.do_resultado(rs)
+        self.lbl_mapa.setVisible(tr is not None)
+        if tr is not None:
+            self.lbl_mapa.setPixmap(QtGui.QPixmap.fromImage(para_qimage(mapa.quadro(tr), 576)))
         self.bt_video.setVisible(bool(r["video"]) and os.path.isfile(r["video"] or ""))
         self.pilha.setCurrentIndex(2)
         QtWidgets.QApplication.alert(self)
+
+    def _abrir_mapa(self):
+        _abrir(os.path.join(self.res["pasta"], "mapa_volta.html"))
 
     def _abrir_player(self):
         from . import player
         r = self.res
         w = player.reproduzir(r["fonte"], r["resultados"], r["stats"], fps=r["fonte"].fps,
-                              ttc_risco=r["cfg"].limiar_risco, bloquear=False)
+                              ttc_risco=r["cfg"].limiar_risco, estacionamento=r["estacionamento"],
+                              bloquear=False)
         if w is not None:
             if os.path.isfile(ICONE):
                 w.setWindowIcon(QtGui.QIcon(ICONE))
@@ -889,7 +916,8 @@ def _tipo_aviso(txt):
     t = txt.upper()
     for chave, nome in (("COLISAO", "Risco de colisão traseira"), ("VEICULO ATRAS", "Veículo atrás perto demais"),
                         ("ANGULO MORTO", "Veículo no ângulo morto"), ("DUAS RODAS", "Duas rodas a aproximar-se"),
-                        ("PEAO", "Peão atrás")):
+                        ("PEAO", "Peão atrás"), ("PARE", "Marcha-atrás: parar"),
+                        ("MARCHA-ATRAS", "Marcha-atrás: obstáculo perto")):
         if chave in t:
             return nome
     return txt.capitalize()

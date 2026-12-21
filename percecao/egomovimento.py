@@ -20,8 +20,9 @@ seguidas, essa vista de cima desliza: o deslizamento é o deslocamento do carro.
      marcha-atrás), e a mediana das medidas do último meio segundo;
   5. ROTAÇÃO (velocidade angular w, rad/s): quando o carro curva, o chão visto atrás desliza
      de LADO. O carro roda em torno do eixo de trás; um ponto do chão a X m da câmara anda
-     de lado dY = dθ (braço - X), com braço = distância da câmara ao eixo de trás (0,74 m no
-     ATLASCAR2). No centro da zona (6,5 m), w = deslizamento lateral / ((6,5 - braço) dt).
+     de lado dY = dθ (braço - X), com braço = distância da câmara ao eixo de trás (o
+     Pipeline calcula-o de CAM_X). No centro da zona (6,5 m), w = deslizamento lateral /
+     ((6,5 - braço) dt).
      Serve ao estacionamento quando não há o ângulo do volante (CAN) nem o rumo (GNSS):
      curva as linhas-guia (curvatura = w / v) e a memória dos obstáculos.
 
@@ -36,6 +37,8 @@ separar os objetos parados dos que se movem. Quando houver a velocidade verdadei
 import cv2
 import numpy as np
 
+from .linhas import projetar_chao
+
 PARAMS = dict(
     ppm=30.0,              # píxeis por metro da vista de cima
     d_min=3.0,             # m: zona do chão usada (atrás da câmara)
@@ -49,7 +52,8 @@ PARAMS = dict(
     validade=1.0,          # s: sem medidas aceites há mais do que isto -> desconhecida
     dt_max=0.5,            # s: com um intervalo maior não se compara (imagem perdida)
     v_max=40.0,            # m/s
-    braco=0.74,            # m: da câmara ao eixo de trás (rotação do carro em torno dele)
+    braco=0.74,            # m: da câmara ao eixo de trás (rotação do carro em torno dele): CAM_X -
+                           #   x_eixo_tras. Este é o da câmara em x = -0,50; o Pipeline põe o verdadeiro
     w_max=1.0,             # rad/s
     desloc_max=0.35,       # fração da altura da vista de cima: além disto não se confia
 )
@@ -138,15 +142,13 @@ class EgoMovimento:
     def _bev(self, frame, g, excluir):
         p = self.p
         H, W = frame.shape[:2]
-        chave = (W, H, round(g["y_h"], 1), g["f"], g["h"])
+        chave = g["chave"]
         if self._mapas is None or self._mapas[0] != chave:
             xs = np.arange(p["d_max"], p["d_min"], -1.0 / p["ppm"])     # linha 0 = longe
             ys = np.arange(p["lat_max"], -p["lat_max"], -1.0 / p["ppm"])
             xx, yy = np.meshgrid(xs, ys, indexing="ij")
-            zc = xx * g["c"] + g["h"] * g["s"]
-            mx = (g["cx"] - g["f"] * yy / zc).astype(np.float32)
-            my = (g["cy"] + g["f"] * (g["h"] * g["c"] - xx * g["s"]) / zc).astype(np.float32)
-            dentro = ((mx >= 0) & (mx <= W - 1) & (my >= 0) & (my <= H - 1)).astype(np.float32)
+            mx, my, dentro = projetar_chao(xx, yy, g)
+            mx, my, dentro = mx.astype(np.float32), my.astype(np.float32), dentro.astype(np.float32)
             jan = cv2.createHanningWindow(mx.shape[::-1], cv2.CV_32F)
             self._mapas = (chave, mx, my, dentro, jan)
             self._hist = []

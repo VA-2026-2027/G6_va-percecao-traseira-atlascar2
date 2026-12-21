@@ -12,10 +12,9 @@ Contrato da aula 10: nav_msgs/OccupancyGrid no base_link, -1 desconhecido, 0 liv
                obstáculo em cada direção (ou até ao alcance máximo)
   DESCONHECIDO o que está atrás de um veículo, fora do campo de visão ou longe demais
 
-Referenciais: o pipeline dá (d, lat) no chão, no referencial do CORPO da câmara
-(camera_tras_link: x para onde a câmara olha, y para a esquerda da imagem). A pose
-2D da câmara no carro (tx, ty, yaw) vem do /tf_static (URDF) — com yaw ≈ π a câmara
-olha para trás e d vira x negativo no base_link.
+Referenciais: o pipeline dá (d, lat) no chão, alinhados com o CARRO (d para trás a partir do pé
+da câmara, lat para a esquerda da imagem a partir do eixo do carro): d vira x negativo no
+base_link. A direção para onde a câmara olha e a posição lateral dela vêm em res["geo"].
 """
 import math
 
@@ -72,8 +71,8 @@ def linhas_continuas_no_chao(res, passo=0.25):
 
 
 def construir(res, pose_camara=(-0.5, 0.0, math.pi), par=None):
-    """res = resultado do Pipeline.processar; pose_camara = (tx, ty, yaw) da câmara no
-    base_link. Devolve uma LocalGrid (va_planeamento) no base_link."""
+    """res = resultado do Pipeline.processar; pose_camara = (tx, ty, yaw) da origem de (d, lat)
+    no base_link. Devolve uma LocalGrid (va_planeamento) no base_link."""
     p = dict(PARAMS)
     if par:
         p.update(par)
@@ -89,15 +88,18 @@ def construir(res, pose_camara=(-0.5, 0.0, math.pi), par=None):
 
     # --- LIVRE: raios no campo de visão até ao 1.º obstáculo dessa direção ---
     meio = math.radians(p["hfov"]) / 2.0
-    ang = np.linspace(-meio, meio, int(p["n_raios"]))
+    geo = res.get("geo") or {}
+    lat0 = -float(geo.get("lateral", 0.0))         # a câmara, a partir do eixo do carro
+    ang = np.linspace(-meio, meio, int(p["n_raios"])) + math.radians(geo.get("guinada", 0.0))
     alc = np.full(ang.shape, float(p["alcance_livre"]))
     for d, lat, _, larg in caixas:
-        a0, a1 = math.atan2(lat - larg / 2, d), math.atan2(lat + larg / 2, d)
+        a0, a1 = math.atan2(lat - lat0 - larg / 2, d), math.atan2(lat - lat0 + larg / 2, d)
         alc[(ang >= a0) & (ang <= a1)] = np.minimum(alc[(ang >= a0) & (ang <= a1)], d)
     # a zona visível é o polígono câmara -> pontas dos raios (mais rápido do que marcar
     # raio a raio, e sem falhas entre raios ao longe)
-    xe, ye = para_base(alc * np.cos(ang), alc * np.sin(ang))
-    g.marcar_poligono([(tx, ty)] + list(zip(xe, ye)), valor=LIVRE)
+    xe, ye = para_base(alc * np.cos(ang), lat0 + alc * np.sin(ang))
+    x_c, y_c = para_base(0.0, lat0)
+    g.marcar_poligono([(float(x_c), float(y_c))] + list(zip(xe, ye)), valor=LIVRE)
     # o próprio carro e os primeiros metros atrás dele (onde a câmara ainda não vê o chão, mas
     # vê um veículo — aparece cortado no fundo da imagem e é marcado a seguir): livre, com a
     # largura do carro + a margem de inflação do planeador. É de onde o caminho parte; sem isto,

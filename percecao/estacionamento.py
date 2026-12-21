@@ -32,7 +32,7 @@ import math
 
 import numpy as np
 
-from .linhas import img_para_chao
+from .linhas import horizonte_em, img_para_chao, veic_para_img
 
 PARAMS = dict(
     # carro (base_link: centro do retângulo das 4 rodas, como no URDF comum)
@@ -45,6 +45,8 @@ PARAMS = dict(
     # quando ligar
     v_ligar=-0.15,          # m/s: marcha-atrás a partir disto...
     t_ligar=0.3,            # s ...durante este tempo
+    v_ligar_visual=-0.35,   # m/s e s: com a velocidade só da câmara exige-se mais. Com o carro parado
+    t_ligar_visual=0.8,     #   dentro do edifício (21/12) o ruído dela chegava a -0,2 m/s e ligava-o
     v_desligar=2.0,         # m/s: a andar para a frente mais depressa do que isto -> desliga
     t_manter=15.0,          # s: parado ou devagar, fica ligado até este tempo depois do último recuo
     d_frente=3.0,           # m: sem o sinal da marcha, desliga depois de andar isto para a frente
@@ -70,6 +72,9 @@ PARAMS = dict(
     lidar_h_min=0.3,                    # m: altura que um obstáculo baixo tem de ter para ser visto
     lidar_alcance_max=15.0,             # m (do base_link)
     max_pontos=4000,
+    # um obstáculo a sério dá vários pontos juntos (um pilarete de 10 cm a 6 m: ~10). Os restos do
+    # chão que a segmentação do G04 deixa passar vêm soltos
+    vizinhos_min=5, raio_vizinhos=0.3,  # pontos (com o próprio) neste raio (m)
 )
 
 NIVEIS = ("livre", "verde", "amarelo", "vermelho")
@@ -112,23 +117,25 @@ class Estacionamento:
         self._info = np.zeros((0, 4))  # (instante, fonte: 0 câmara 1 lidar, vida s, altura m ou nan)
         self._d_frente = 0.0         # m andados para a frente desde o último recuo
         self._rumo_ant = None
+        self._cam = (0.0, 0.0)       # posição lateral (m) e guinada (graus) da câmara
         self._d_vis = 3.0            # m (do pé da câmara) onde começa o chão visível
 
     # ------------------------------------------------------------------
     def atualizar(self, t, res, g, forma, v=None, direcao=None, rumo=None, marcha_atras=None,
-                  lidar_xy=None, w=None, lidar_z=None):
+                  lidar_xy=None, w=None, lidar_z=None, visual=False):
         """t (s); res = resultado da perceção (já com 'dist'/'lat' da segurança); g = geometria
         das linhas da imagem; forma = (H, W); v = velocidade do carro (m/s, <0 = trás);
         direcao = ângulo das rodas (rad, + esquerda); rumo = rumo do GNSS (rad) para a
         odometria; marcha_atras = sinal do carro (bool) se houver; lidar_xy = pontos de
         obstáculo do LiDAR no base_link (N, 2); lidar_z = a altura de cada um ao chão (N,),
-        se houver; w = rotação do carro medida pela câmara (rad/s). Devolve res['estac']."""
+        se houver; w = rotação do carro medida pela câmara (rad/s); visual = v é a estimada
+        pela câmara (com mais ruído). Devolve res['estac']."""
         p = self.p
         dt = 0.0 if self._t is None or not (0.0 < t - self._t < 1.0) else t - self._t
         if self._t is not None and t < self._t - 1.0:
             self.reiniciar()
         self._t = t
-        self._ligar(t, v, marcha_atras, dt)
+        self._ligar(t, v, marcha_atras, dt, visual)
         if not self.ativo:
             self._pts, self._info = np.zeros((0, 2)), np.zeros((0, 4))
             self._rumo_ant = None
@@ -139,7 +146,8 @@ class Estacionamento:
         if lidar_xy is not None:            # mesmo vazia: o que o LiDAR deixou de ver sai
             xy = np.asarray(lidar_xy, float).reshape(-1, 2)
             z = np.asarray(lidar_z, float) if lidar_z is not None and len(lidar_z) == len(xy) else None
-            self._memorizar(t, xy[:, :2], 1, alturas=z)
+            juntos = self._sem_soltos(xy[:, :2])
+            self._memorizar(t, xy[juntos, :2], 1, alturas=None if z is None else z[juntos])
         pts, info = self._no_carro(), self._info
         estimado = (t - info[:, 0]) > 0.15 if len(info) else np.zeros(0, bool)
         setores = self._setores(pts, estimado)
@@ -157,14 +165,27 @@ class Estacionamento:
                     x_para_choques=p["x_para_choques"], largura=p["largura"])
 
     # ------------------------------------------------------------------
-    def _ligar(self, t, v, marcha_atras, dt=0.0):
+    def _sem_soltos(self, xy):
+        """Máscara dos pontos do LiDAR com vizinhos suficientes (só perto do carro interessa)."""
+        from scipy.spatial import cKDTree
         p = self.p
-        recua = (marcha_atras is True) or (v is not None and v <= p["v_ligar"])
+        m = np.hypot(xy[:, 0] - p["x_para_choques"], xy[:, 1]) <= p["alcance"] + 6
+        if m.any():
+            q = xy[m]
+            m[m] = cKDTree(q).query_ball_point(q, p["raio_vizinhos"], return_length=True) >= p["vizinhos_min"]
+        return m
+
+    def _ligar(self, t, v, marcha_atras, dt=0.0, visual=False):
+        p = self.p
+        v_lig, t_lig = (p["v_ligar_visual"], p["t_ligar_visual"]) if visual else (p["v_ligar"], p["t_ligar"])
+        if self.ativo:                 # já ligado: qualquer recuo conta para o manter
+            v_lig = p["v_ligar"]
+        recua = (marcha_atras is True) or (v is not None and v <= v_lig)
         if recua:
             self._t_recuo = self._t_recuo if self._t_recuo is not None else t
             self._t_ultimo_recuo = t
             self._d_frente = 0.0
-            if t - self._t_recuo >= p["t_ligar"] or marcha_atras is True:
+            if t - self._t_recuo >= t_lig or marcha_atras is True:
                 self.ativo = True
         else:
             self._t_recuo = None
@@ -224,8 +245,8 @@ class Estacionamento:
         p = self.p
         if fonte == 0:
             cx, cy = p["camara_xy"]
-            X, Y = cx - xy[:, 0], cy - xy[:, 1]          # atrás da câmara, à esquerda da imagem
-            ang = np.degrees(np.arctan2(np.abs(Y), np.maximum(X, 1e-6)))
+            X, Y = cx - xy[:, 0], cy - xy[:, 1] + self._cam[0]     # a partir da própria câmara
+            ang = np.abs(np.degrees(np.arctan2(Y, np.maximum(X, 1e-6))) - self._cam[1])
             return (X >= self._d_vis + 0.3) & (X <= p["camara_d_max"]) & (ang <= p["hfov"] / 2 - 3)
         # o raio do LiDAR até ao ponto, a lidar_h_min do chão, tem de estar no campo vertical
         R = _rpy_para_matriz(*p["lidar_rpy"])
@@ -296,6 +317,7 @@ class Estacionamento:
         p = self.p
         H, W = forma[:2]
         cx, cy = p["camara_xy"]
+        self._cam = (g["lateral"], g["guinada"])
         X_vis, _ = img_para_chao(W / 2.0, H - 1.0, g)
         self._d_vis = X_vis if math.isfinite(X_vis) else 3.0
         largura = {"veic": 2.0, "duas_rodas": 0.8, "peoes": 0.6}
@@ -305,9 +327,13 @@ class Estacionamento:
             movs = gr.get("mov") or []
             for i, (x, y, w, h) in enumerate(gr.get("bb", [])):
                 v = min(y + h, H - 1.0)
-                if v <= g["y_h"] + 3:
+                if v <= horizonte_em(x + w / 2.0, g) + 3:
                     continue
-                meio = x <= W / 2.0 <= x + w
+                # coluna do eixo do carro à distância da base da caixa (o meio da imagem, com a
+                # câmara ao centro e alinhada)
+                Xb = img_para_chao(x + w / 2.0, float(v), g)[0]
+                u_eixo = veic_para_img(Xb, 0.0, g)[0] if math.isfinite(Xb) else W / 2.0
+                meio = x <= u_eixo <= x + w
                 cortada = y + h >= H - 3
                 if cortada and not meio:
                     continue
@@ -320,7 +346,7 @@ class Estacionamento:
                     ao_lado = y + h >= 0.93 * H and (x <= 0.06 * W or x + w >= 0.94 * W)
                     if ao_lado:
                         lw = min(lw, 0.5)
-                    if x + w / 2.0 < W / 2.0:        # à esquerda da imagem: fora = esquerda (Y0)
+                    if x + w / 2.0 < u_eixo:        # à esquerda da imagem: fora = esquerda (Y0)
                         Y1 = max(Y1, Y0 - lw)
                     else:
                         Y0 = min(Y0, Y1 + lw)

@@ -10,6 +10,8 @@ agrupamento e classificação), pelos mesmos passos dos nós deles:
       -> obstáculos (o que não é solo, float32, como o create_cloud_xyz32)
       -> classificacao_objetos: detetar() -> JSON igual ao /g04/classificacao
 
+Se a montagem do Velodyne nessa gravação foi medida (montagem.py), usa-se essa pose.
+
 Assim os bags não precisam de guardar os /g04/* (refazem-se aqui, com os parâmetros atuais).
 O /tf_static dos bags do G04 tem uma pose provisória do Velodyne (0, 0, 1.6 m, sem rotação):
 como no run.sh deles, a pose vem sempre do URDF calibrado.
@@ -23,6 +25,8 @@ import time
 import types
 
 import numpy as np
+
+from . import montagem
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # a raiz do repositório
 # a pasta src: ao lado de percecao/ no repositório; na imagem Docker é /ws/src (o percecao fica
@@ -87,9 +91,13 @@ def _rpy_para_matriz(r, p, y):
     return Rz @ Ry @ Rx
 
 
-def tf_velodyne(urdf=URDF):
-    """(R, t) do velodyne no base_footprint, das juntas do URDF comum (o que o tf2 daria)."""
+def tf_velodyne(urdf=URDF, pose=None):
+    """(R, t) do velodyne no base_footprint, das juntas do URDF comum (o que o tf2 daria).
+    pose = dict(xyz, rpy) no base_link: a montagem medida desta gravação (montagem.py)."""
     txt = open(urdf, encoding="utf-8").read()
+    # os argumentos do xacro ($(arg velo_x)...) com os valores por omissão
+    omissao = dict(re.findall(r'<xacro:arg name="(\w+)" default="([^"]*)"/>', txt))
+    txt = re.sub(r"\$\(arg (\w+)\)", lambda m: omissao.get(m.group(1), m.group(0)), txt)
 
     def junta(pai, filho):
         m = re.search(r"<parent link=\"%s\"/>\s*<child link=\"%s\"/>\s*<origin xyz=\"([^\"]+)\" rpy=\"([^\"]+)\"" % (pai, filho), txt)
@@ -97,7 +105,10 @@ def tf_velodyne(urdf=URDF):
         xyz = np.array([float(v) for v in m.group(1).split()])
         rpy = [float(v) for v in m.group(2).split()]
         return _rpy_para_matriz(*rpy), xyz
-    R_v, t_v = junta("base_link", "velodyne")          # velodyne no base_link
+    if pose is None:
+        R_v, t_v = junta("base_link", "velodyne")      # velodyne no base_link
+    else:
+        R_v, t_v = _rpy_para_matriz(*pose["rpy"]), np.array(pose["xyz"], float)
     R_f, t_f = junta("base_link", "base_footprint")    # base_footprint no base_link
     # base_footprint <- base_link <- velodyne
     R = R_f.T @ R_v
@@ -183,10 +194,11 @@ class ProcessadorG04:
         return obst, info, diag
 
 
-def voltas_do_bag(bag, inicio=0.0, fim=math.inf, passo=1, topico=None, absoluto=False):
+def voltas_do_bag(bag, inicio=0.0, fim=math.inf, passo=1, topico=None, absoluto=False, intensidade=False):
     """Gera (t, xyz, anel, stamp) de cada volta do LiDAR no bag: do /velodyne_points se houver,
     senão dos pacotes (/velodyne_packets, descodificados em velodyne.py). t = log_time (como
-    as imagens na aplicação), em s desde a 1.ª volta ou, com absoluto, desde 1970."""
+    as imagens na aplicação), em s desde a 1.ª volta ou, com absoluto, desde 1970. Com
+    intensidade, o último elemento é a refletividade de cada ponto em vez do stamp."""
     from mcap.reader import make_reader
     from mcap_ros2.decoder import DecoderFactory
 
@@ -212,16 +224,19 @@ def voltas_do_bag(bag, inicio=0.0, fim=math.inf, passo=1, topico=None, absoluto=
             ts = m.log_time / 1e9 if absoluto else t
             if topico == TOPICO:
                 tem_ring = any(c.name == "ring" for c in d.fields)
-                a = campos_pointcloud2(d, ("x", "y", "z") + (("ring",) if tem_ring else ()))
-                yield ts, np.column_stack([a[c] for c in "xyz"]), a.get("ring"), stamp
+                a = campos_pointcloud2(d, ("x", "y", "z") + (("ring",) if tem_ring else ())
+                                       + (("intensity",) if intensidade else ()))
+                yield ts, np.column_stack([a[c] for c in "xyz"]), a.get("ring"), a["intensity"] if intensidade else stamp
             else:
-                xyz, anel = descodificar([p.data for p in d.packets])
-                yield ts, xyz, anel, stamp
+                xyz, anel, *refl = descodificar([p.data for p in d.packets], intensidade=intensidade)
+                yield ts, xyz, anel, refl[0] if intensidade else stamp
 
 
 def nuvens_g04(bag, passo=1, inicio=0.0, fim=math.inf, proc=None, topico=None, absoluto=False):
     """Gera (t, obstáculos, info, diag) para as voltas do LiDAR do bag. passo=k usa uma em cada k."""
-    proc = proc or ProcessadorG04()
+    if proc is None:
+        m = montagem.do_bag(bag)                 # onde estava o Velodyne nesta gravação
+        proc = ProcessadorG04(tf=tf_velodyne(pose=m["velodyne"] if m else None))
     for t, xyz, anel, stamp in voltas_do_bag(bag, inicio, fim, passo, topico, absoluto):
         a = time.perf_counter()
         obst, info, diag = proc.processar(xyz, anel, stamp)

@@ -126,8 +126,7 @@ localizacao --/tf: map -> base_link
 
 O **URDF comum** (`src/va_g06/urdf/atlascar2.urdf.xacro`, serviço `carro`) tem a raiz no
 `base_link` do G7 (centro das 4 rodas, 0,305 m acima do chão), o `base_footprint` no chão (o
-referencial do G04), o Velodyne com a pose calibrada pelo G04, a IMU e a antena do G7, a câmara com a
-pose do `.env` e o modelo 3D do carro do G04 (para o RViz e o Foxglove).
+referencial do G04), o Velodyne e a câmara com as poses do `.env`, a IMU e a antena do G7 e o modelo 3D do carro do G04 (para o RViz e o Foxglove).
 
 ### Câmara e LiDAR: o que substitui e o que confirma
 
@@ -139,6 +138,7 @@ pose do `.env` e o modelo 3D do carro do G04 (para o RViz e o Foxglove).
 | Classe | **câmara** | o YOLO distingue carro, camião, mota, bicicleta e peão; o LiDAR só peão ou veículo, pelas dimensões |
 | Objeto que só o LiDAR vê | entra como obstáculo (`lidar_veic`, `lidar_peao`), com seguimento próprio (ID, velocidade, TTC) | fora dos 66° da câmara, contraluz, noite |
 | "Peão" do LiDAR que a câmara devia ver e não vê | passa a obstáculo ao fim de 8 imagens (~0,5 s): sem avisos de peão, mas o estacionamento conta com ele pela nuvem. Só com a imagem clara (nível médio ≥ 40) | o G04 classifica pelas dimensões e postes ou pilaretes passam por peões; de noite o YOLO falha pessoas |
+| Objeto da câmara que o G04 não classificou, mas onde há pontos do LiDAR | distância do **LiDAR**, pelo grupo de pontos dentro da caixa que bate com a distância da câmara | o G04 junta ou rejeita pelas dimensões os carros estacionados em fila |
 | Objeto que só a câmara vê, dentro da zona do LiDAR | fica, com menos confiança: os avisos precisam de 3 confirmações em vez de 2 | pode ser um falso positivo da câmara |
 
 A associação (`percecao/fusao_lidar.py`) projeta as caixas do LiDAR na imagem, compensa o
@@ -150,10 +150,19 @@ distância. Cada agente publicado diz de onde vem a distância (`fonte_distancia
 
 - A velocidade do ESKF 3D substitui a estimada pela câmara, que fica de reserva se o G7 se calar
   mais de 1 s. A marcha-atrás sai do sinal da velocidade.
+- **Sem o encoder o ESKF não publica nada.** Nesse caso usam-se diretamente a NovAtel
+  (`/novatel/oem7/inspva`, `inspvax`, `bestvel` e `fix`): o rumo do INS só depois de alinhado
+  (desvio ≤ 3°) e a posição só com desvio ≤ 5 m (INS) ou ≤ 8 m (GNSS). Antes disso, a velocidade é a da
+  câmara.
+- **Relógio da câmara** (`percecao/sincronizacao.py`): a imagem chega 0,21 s depois de tirada e o
+  carimbo do `usb_cam` pode estar errado (1,2 s na volta de 21/12). O nó corrige-o pelos instantes de
+  chegada; sem isso as imagens nunca seriam associadas às nuvens certas.
 - **Minimapa** no canto da imagem anotada: o percurso com o norte para cima (janela de 160 m), o
   rumo do carro, os avisos no sítio onde aconteceram e a distância percorrida.
 - **Mapa da volta** (`mapa_volta.html`, sobre o OpenStreetMap, e `mapa_volta.png`): fica em
-  `data/mapa_<data>_<hora>/` ao parar o compose e em `resultados/` na aplicação fora de linha.
+  `data/mapa_<data>_<hora>/` ao parar o compose e em `resultados/` na aplicação fora de linha. A aplicação
+  mostra-o no fim: na página de resultados (clicar abre o interativo), no player quando o vídeo acaba
+  (ou com a tecla M) e nos últimos 6 s do vídeo anotado.
 
 Na sessão de 26/11 do G7 (19,8 min, 5,34 km; uma volta do G7, não a da câmara do G6), o percurso
 do ESKF 3D segue a estrada também no parque subterrâneo, sem GNSS; com a posição da NovAtel
@@ -171,19 +180,19 @@ do ESKF 3D segue a estrada também no parque subterrâneo, sem GNSS; com a posi�
   1,5 m e vermelho a menos de 0,6 m do para-choques, com um bip cada vez mais rápido, contínuo no
   vermelho;
 - **linhas-guia que curvam com o volante**: o ângulo das rodas vem do CAN do G7; sem CAN, do que
-  explica a rotação vista pela câmara. Estão coloridas pela distância e dão a distância até tocar ao
+  explica a rotação do carro (rumo do INS ou, sem ele, a vista pela câmara). Estão coloridas pela distância e dão a distância até tocar ao
   longo do trajeto previsto;
 - **obstáculos** da câmara (a face mais próxima de cada objeto no chão: um carro estacionado ao
-  lado não entra no caminho) e da nuvem de obstáculos do G04 (só até 2 m de altura: ramos e tetos
-  passam por cima do carro), guardados num referencial fixo ao chão. O que sai da imagem por baixo
+  lado não entra no caminho) e da nuvem de obstáculos do G04 (entre 0,15 e 2 m de altura: abaixo são
+  restos de chão, acima são ramos e tetos; pontos soltos, com menos de 5 vizinhos a 0,3 m, não contam), guardados num referencial fixo ao chão. O que sai da imagem por baixo
   ou do campo do LiDAR continua a contar pela odometria (`~` no cartão). Cada ponto do LiDAR guarda a
   sua altura: um objeto alto que deixa de ser visto onde o LiDAR o veria sai da memória; um baixo
   que entrou na zona cega fica.
 
 A reação usa o nível do assistente (vermelho → `PARAR_MARCHA_ATRAS`, amarelo →
 `ABRANDAR_MARCHA_ATRAS`) e o painel mostra o mesmo espaço livre. Enquanto está ligado, as
-etiquetas dos objetos deixam de mostrar a distância e o TTC de condução, que medem outra coisa
-(a base da caixa) e contradiziam a folga do cartão.
+etiquetas dos objetos deixam de mostrar a distância e o TTC de condução, e saem os avisos de
+"veículo atrás" e de ângulo morto: medem outra coisa e contradiziam a folga do cartão.
 
 Na volta 5 (só a câmara: sem CAN nem LiDAR), as duas manobras:
 - **Junto a uma carrinha (358–388 s):** verde a partir dos 371 s (2,7 m), amarelo aos 375 s, vermelho
@@ -254,6 +263,37 @@ parque (2–4 m/s), pára e recua duas vezes (166–171 s e 178–184 s, ~6 m).
   (TTC 0,9 s). O limite dos postes não mudou nenhum: são objetos com a altura de uma pessoa, e
   sem câmara não dá para saber quais o são. Com a câmara, um "peão" que o YOLO não vê passa a
   obstáculo (ver [Câmara e LiDAR](#câmara-e-lidar-o-que-substitui-e-o-que-confirma)).
+
+### Volta com os três sensores (21/12/2026)
+
+11 minutos pela cidade e pelo campus com a câmara, o Velodyne e a NovAtel no mesmo bag, com uma manobra de
+estacionamento (512–540 s). Processada fora de linha, imagem a imagem, com o YOLO11m a 1280 px.
+
+| | Antes | Agora |
+|---|---|---|
+| Erro mediano da distância da câmara (contra o LiDAR, carros inteiros) | 24 % | 11 % |
+| Velocidade estimada pela câmara / velocidade do INS | 0,91 | 0,98 |
+| Avisos de ângulo morto (sem o troço 225–440 s) | 95 s | 7 s |
+| Avisos de veículo atrás (sem o troço 225–440 s) | 27 s | 2 s |
+
+"Antes": nas distâncias, a posição da câmara usada até então (x −0,50, y 0, z 1,45 m, sem rotação); no
+resto, uma primeira estimativa da rotação, com a mesma navegação e sem as correções abaixo.
+- **O que mudou:** a pose medida da câmara e do Velodyne, a caixa do YOLO em vez da do seguidor, a distância
+  pelos pontos do LiDAR dentro da caixa e o ângulo morto só com quem acompanha ou se aproxima. Os avisos
+  retirados eram carros estacionados.
+- **Seguidor:** o carro que veio atrás entre os 260 e os 403 s é seguido, também parado nos semáforos.
+- **Estacionamento:** o assistente ligou-se nas três marchas-atrás (saída do edifício, inversão aos 430 s e
+  lugar aos 512 s) e só aí. No lugar, restos de chão davam um falso "obstáculo a 0,9 m"; já não dão.
+- **Passadeiras e linhas de paragem**, vistas uma a uma (as que duram mais de 3 imagens): 23 das 25
+  passadeiras detetadas são reais; das 14 linhas de paragem, 13. Os dois erros das passadeiras são barras de aviso no chão e um reflexo.
+- **Sinais**, em 83 passagens anotadas à mão: 37 com o nome certo, 14 errado e 32 só com a categoria
+  (antes 37, 34 e 12).
+- **O que ainda falha:** cerca de 5 s de aviso de ângulo morto com carros estacionados (474 s e 561–572 s) e,
+  dentro da oficina, um objeto que o LiDAR toma por peão (644 s): às escuras a câmara não o desmente. Parado em
+  cima de uma passadeira, as barras ainda podem passar por linhas da faixa (463 s).
+- **O que faltou na gravação:** `/encoder/*` e `/can/*` sem mensagens (logo, sem ESKF nem volante), o LiDAR parou
+  86 s (72–157 s) e a perceção não arrancou, por um argumento vazio no `compose.yaml`, já corrigido. A posição só
+  existe a partir dos 52 s: o percurso começou dentro de um edifício.
 
 ### Mudança de faixa com trajetórias candidatas (Frenet)
 
@@ -352,8 +392,11 @@ BAG=<pasta_em_data> docker compose --profile reproduzir up  # com um bag gravado
 **Parâmetros que dependem do carro** (`.env` e `src/va_g06/config/`):
 - `video_device` e `pixel_format` em `usb_cam.yaml` (`v4l2-ctl --list-devices`; sem imagem,
   `pixel_format: yuyv` com 640×480);
-- pose da câmara `CAM_X … CAM_YAW` no `.env` (URDF e grelha) e `altura_camara` em `params.yaml`
-  (escala das distâncias);
+- pose da câmara `CAM_X … CAM_YAW` e do Velodyne `VELO_X … VELO_YAW` no `.env`. **Mudam sempre que
+  os sensores se desmontam**: gravar uma volta com os três sensores e correr
+  `python tools/calibrar_montagem.py data/bags_ros2/<bag>`, que as mede em ~1 min e escreve as linhas
+  do `.env` ([como funciona](#modelo-da-câmara)). Fora de linha, cada gravação usa a sua, em
+  `percecao/montagem.py`;
 - intrínsecos em `camera_info.yaml` (opcionais; a perceção não precisa de calibração).
 
 **Profundidade (RGB-D).** A profundidade da Astra Pro sai pelo driver Orbbec, numa imagem à parte:
@@ -367,6 +410,7 @@ Converter a profundidade de um bag em nuvens de pontos:
 |---|---|---|
 | `passeio_20261120_091854/` | 20/11/2026 | **volta real com o ATLASCAR2**: 23 min, 41 804 imagens a 30 fps, cor e profundidade lado a lado (1280×480), e `telemetria.csv` (instante de cada imagem). Gravada por engano em vídeo AVI, e não em bag |
 | `g06_camtras_20261120_091854_volta/` | 20/11/2026 | a mesma volta convertida num bag ROS 2 em MCAP (cerca de 3 GB): imagem a cores comprimida (640×480, 30 fps), `camera_info` e `/tf_static` |
+| `bags_ros2/g06_atlascar2_20261221_112741_percurso1/` | 21/12/2026 | **volta com os três sensores**: 11 min, 9 894 imagens a 15 fps (1280×720), pacotes do Velodyne e NovAtel; encoder e CAN sem mensagens. Há outra de 18 s (`…112651…`) |
 | `g02_camtras_20261104_*_percurso1/` | 04/11/2026 | bags MCAP de teste do sistema de aquisição |
 | `passeio_20261104_160353/` | 04/11/2026 | vídeo de teste lado a lado (10 s) |
 | `videos_teste/` | — | vídeos de câmaras traseiras usados no desenvolvimento |
@@ -503,9 +547,20 @@ cerca de 28 % maiores (um autocarro a ~13 m aparecia a 17,5 m). Para um veículo
 `altura = largura_real × (v_base − horizonte) / largura_px`, o que não depende da distância focal.
 Com 4 425 carros (1,8 m) e 432 autocarros (2,55 m) na nossa faixa, o ajuste deu 1,39–1,48 m e o
 horizonte a 171 px (0,356 da altura). Medida com fita métrica no carro, do chão ao centro da lente, a
-altura é 1,45 m, o que confirma o ajuste; é o valor usado em todo o código (`linhas.py`, `.env`,
-`params.yaml`, URDF). Com esta altura, o veículo atrás na nossa faixa está a distância segura
+altura é 1,45 m, o que confirma o ajuste; é o valor por omissão (`linhas.py`, `params.yaml`). Na
+volta de 21/12 a câmara estava noutro sítio, a 1,72 m (ver abaixo), e é essa a pose do `.env`. Com esta altura, o veículo atrás na nossa faixa está a distância segura
 em 25 % do tempo e perto em 16 % (antes 31 % e 10 %).
+
+**Posição e orientação no carro (parte 2).** O modelo aceita a câmara fora do eixo do carro, rodada e
+inclinada. Um grau de erro na inclinação são ~10 % na distância a 10 m, por isso a pose mede-se em
+cada montagem com `tools/calibrar_montagem.py`, sem alvos: a tinta da estrada reflete mais no LiDAR e é clara
+na imagem, e a pose certa é a que põe uma em cima da outra. A direção de marcha (matriz essencial) e as
+arestas verticais entram como medidas independentes. Na volta de 21/12 deu x −1,26, y −0,63 e z 1,72 m,
+guinada −10,2°, inclinação 9,5° e rolamento −7,0° (repetindo com metade das imagens de cada vez, a
+diferença é de 7 cm e 0,4°). Os valores usados até então (x −0,50, y 0, z 1,45 m, sem rotação) são de
+montagens anteriores.
+
+![Calibração: a vermelho a tinta que o LiDAR vê, em cima da tinta da imagem](docs/img/calibracao_montagem.jpg)
 
 ### Linhas da faixa (`percecao/linhas.py`), método da Aula 5
 
@@ -523,6 +578,8 @@ em 25 % do tempo e perto em 16 % (antes 31 % e 10 %).
 - **Só tinta:** uma candidata só é linha se for estreita (≤ 0,35 m), mais clara do que o asfalto
   dos **dois** lados (afasta bermas, calçada e riscas de passadeira) e organizada em traços de pelo
   menos 1,2 m. As barras das passadeiras e linhas de paragem saem da procura.
+- **Passadeiras e linhas de paragem:** confirmadas em 3 das últimas 5 imagens; entre as barras tem de se
+  ver asfalto (afasta reflexos no chão molhado), e a linha de paragem só conta até 12 m e em marcha à frente.
 - **No tempo:** cada linha é procurada perto de onde estava; uma posição muito diferente só é aceite
   se se repetir em 5 imagens (mudança de faixa real). O tipo só muda quando o outro ocupa 70 % das
   últimas 15 imagens; uma linha confirmada esbate-se quando deixa de ser vista.
@@ -560,7 +617,10 @@ sentido contrário não contam para o veículo atrás, o ângulo morto nem a mud
 ### Agentes, distância e TTC
 
 YOLO11m (COCO) a 1280 px com rastreio ByteTrack: veículos, duas rodas (o condutor fundido na caixa)
-e peões. A distância vem da base da caixa no modelo de chão plano. O tempo até à colisão:
+e peões. O ID é o do ByteTrack, mas a caixa é a que o YOLO mediu: a do seguidor sai de um filtro que quase
+não deixa mudar a proporção, e nos carros que entram pela borda ficava com metade da largura (mediana
+0,52), logo na faixa errada. A distância vem da base da caixa no modelo de chão plano. O tempo até à
+colisão:
 
 - **pelo crescimento da caixa** (*looming*, independente da calibração): declive robusto
   (Theil-Sen) de ln(altura) numa janela de 1,2 s (em segundos, não em imagens: o mesmo a 15 ou a
@@ -571,7 +631,10 @@ e peões. A distância vem da base da caixa no modelo de chão plano. O tempo at
   concordam, usa-se a média;
 - **em marcha-atrás**, os obstáculos parados aproximam-se à velocidade do carro: TTC = d / |v|.
 
-**Perigo** com TTC ≤ 1 s em duas atualizações seguidas, e só sai com TTC > 1,5 s (não pisca); para
+**Perigo** com TTC ≤ 1 s em três atualizações seguidas (cinco se o LiDAR não confirmar o objeto), e só sai
+com TTC > 1,5 s (não pisca). Os avisos de atenção só aparecem se durarem 0,3 s; os de perigo não esperam.
+Um veículo que só o LiDAR vê conta como obstáculo, mas só como seguidor ou no ângulo morto se a câmara o
+viu a andar há menos de 2 s, ou se a imagem estiver escura. As distâncias são ao para-choques. Para
 mudar de faixa, um veículo ao lado com TTC ≤ 4 s já torna a manobra insegura. A distância mínima ao
 veículo de trás é a regra dos 2 segundos com a velocidade dele (pelo menos 3 m); sem velocidade
 nenhuma, 10 m. Sem GPU: `yolo11n.pt` a 640 px.
@@ -589,7 +652,8 @@ medidas.
    desenhos oficiais do Wikimedia Commons (créditos em `va_datasets/sinais_pt/creditos.csv`).
 
 Nos tipos que o GTSRB conhece decide o GTSRB; nos restantes, o classificador português (confiança
-≥ 0,80). Sem os modelos treinados fica um detetor clássico por cor e forma (`percecao/sinais.py`).
+≥ 0,80). O nome é votado ao longo do tempo e tem de ser da categoria do detetor; sem acordo fica o nome
+genérico ("Sinal de proibição"): mais vale dizer menos do que dizer mal. Sem os modelos treinados fica um detetor clássico por cor e forma (`percecao/sinais.py`).
 Treinar de novo: `python treino/treinar_sinais.py` e `python treino/sinais_pt.py`.
 
 ### Apoio ao estacionamento (RGB-D)
@@ -622,11 +686,11 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 | `src/va_planeamento/` | grelha local e A* comuns a todos os grupos (sem alterações) |
 | `src/va_g07/`, `docker/g07/` | do **G7** (GNSS/INS, CAN, encoder, ESKF 3D, rota): pacote e scripts dos sensores |
 | `src/lidar_traseiro/` | do **G04** (Velodyne VLP-16): segmentação do solo e classificação de objetos |
-| `percecao/` | núcleo de processamento e aplicação fora de linha; parte 2 em `fusao_lidar.py`, `estacionamento.py`, `manobras.py`, `localizacao.py`, `mapa.py` e `desenho_nav.py`; o G04 sem ROS em `lidar_g04.py` e `velodyne.py` (pacotes do VLP-16) |
+| `percecao/` | núcleo de processamento e aplicação fora de linha; parte 2 em `fusao_lidar.py`, `estacionamento.py`, `manobras.py`, `localizacao.py`, `mapa.py` e `desenho_nav.py`; o G04 sem ROS em `lidar_g04.py` e `velodyne.py` (pacotes do VLP-16); a pose dos sensores em cada gravação em `montagem.py` e o relógio da câmara em `sincronizacao.py` |
 | `main.py` | ponto de entrada da aplicação fora de linha |
 | `modelos/` | modelos de sinais treinados pelo grupo (Git LFS); os YOLO base descarregam-se automaticamente |
 | `treino/` | treino dos modelos de sinais |
-| `tools/` | resultados do G04 sem ROS num bag (`lidar_g04_offline.py`), conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
+| `tools/` | calibração da câmara e do Velodyne no carro (`calibrar_montagem.py`), resultados do G04 sem ROS num bag (`lidar_g04_offline.py`), conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
 | `va_datasets/` | desenhos dos sinais portugueses (com créditos) e métricas dos treinos; GTSRB, GTSDB e Argoverse descarregam-se com `treino/dados_sinais.py` e `tools/descarregar_argoverse.py` |
 | `entrega/` | documentos da Parte 1: plano de projeto, relatório e apresentação |
 | `docs/img/` | figuras do README |
@@ -645,12 +709,11 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 - A velocidade estimada pela câmara é aproximada (depende da altura e do horizonte, como a
   distância) e falha com o asfalto muito claro, na sombra do carro e nos troços mais rápidos
   (na volta 5, entre os 260 e os 340 s), ficando desconhecida. A do G7 substitui-a sempre que chega.
-- **Parte 2:** ainda não há uma gravação com os três sensores ao mesmo tempo (a volta 5 da câmara
-  e as gravações do G7 são voltas diferentes). A fusão com o LiDAR está testada com dados
-  sintéticos e com o bag do G04 de 19/11 (só o LiDAR, sem câmara), a velocidade e o percurso com as
-  gravações do G7 (sem câmara) e o estacionamento e as manobras com a volta 5 (só a câmara); a
-  validação conjunta fica para a primeira volta com os três
-  (`--profile sensor --profile gnss --profile lidar --profile gravar`).
+- **Parte 2:** na volta com os três sensores (21/12) o encoder e o CAN não enviaram nada e os nós não
+  correram em direto: a validação é fora de linha. Falta uma volta com o ESKF do G7 e o volante a
+  funcionar e com a perceção ligada no carro.
+- O suporte da câmara tem folga: na volta de 21/12 rodou 2 a 3° entre o início e o fim, e na volta 5 mudou
+  de posição a meio (~400 s), por isso as distâncias dessa volta são só indicativas.
 - A câmara e o LiDAR só veem o chão a partir de ~2,2 m do para-choques: mais perto, o assistente
   de estacionamento conta com a memória (odometria) para os obstáculos baixos; os altos o LiDAR
   continua a ver. Os carros de série usam ultrassons nesses últimos metros.
@@ -658,8 +721,8 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
   (topo acima de 2,2 m), e com a câmara um "peão" que o YOLO não vê passa a obstáculo. Só com o
   LiDAR (fora do campo da câmara ou de noite), um pilarete com a altura de uma pessoa continua a
   passar por peão.
-- A posição da câmara (`CAM_X`), a do para-choques (`x_para_choques`, −1,70 m) e a largura do carro
-  devem ser medidas no carro.
+- A posição do para-choques (`x_para_choques`, −1,70 m), a do Velodyne (x e y, da calibração do G04) e
+  a largura do carro devem ser confirmadas com fita métrica no carro.
 - Na volta 5 não havia volante nem velocidade verdadeira: o ângulo das rodas veio da rotação vista
   pela câmara, que sobrestima as curvas apertadas (arbustos e paralaxe).
 - O mapa HTML da volta precisa de internet para o fundo do OpenStreetMap; o minimapa e o PNG não.

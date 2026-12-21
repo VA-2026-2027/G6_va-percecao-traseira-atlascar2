@@ -133,7 +133,11 @@ class NoPercecao(Node):
         P("alcance_livre", 30.0)
         P("hfov", 66.0)
         P("linhas_continuas_ocupadas", True)
-        P("pose_camara_omissao", [-0.5, 0.0, math.pi])   # (x, y, yaw) se não houver /tf
+        # pose da câmara no carro (x, y, z ao chão, roll, pitch, yaw), do .env (CAM_X ... CAM_YAW)
+        P("camara", [-0.5, 0.0, 1.45, 0.0, 0.0, math.pi])
+        P("lidar_pose", [0.0])                # x, y, z, roll, pitch, yaw do Velodyne (VELO_*)
+        P("corrigir_relogio", True)           # carimbo da câmara errado (percecao/sincronizacao.py)
+        P("ins_topicos", "/novatel/oem7")     # G7: INS/GNSS direto, se faltar o ESKF ("" desliga)
         g = lambda n: self.get_parameter(n).value
 
         pasta = g("pasta_projeto")
@@ -146,9 +150,20 @@ class NoPercecao(Node):
             return p if (not p or os.path.isabs(p) or os.path.exists(p)) else os.path.join(pasta, p)
 
         linhas_params = json.loads(g("linhas_params"))
-        linhas_params.setdefault("altura", float(g("altura_camara")))
-        if not bool(g("horizonte_auto")):
-            linhas_params.setdefault("inclinacao", float(g("inclinacao_camara")))
+        from percecao.montagem import do_ambiente, estacionamento_params
+        from percecao.localizacao import NavegacaoINS
+        from percecao.sincronizacao import RelogioCamara
+        cam = list(g("camara"))
+        linhas_params = dict(do_ambiente(cam, float(g("altura_camara")), float(g("inclinacao_camara"))),
+                             **linhas_params)
+        if bool(g("horizonte_auto")):
+            linhas_params.pop("inclinacao", None)
+        estac_params = json.loads(g("estacionamento_params"))
+        if len(g("lidar_pose")) == 6:
+            lp = list(g("lidar_pose"))
+            estac_params = dict(estacionamento_params(dict(xyz=lp[:3], rpy=lp[3:])), **estac_params)
+        self.relogio = RelogioCamara() if bool(g("corrigir_relogio")) else None
+        self.ins = NavegacaoINS()
         seg_params = json.loads(g("seguranca_params"))
         seg_params["traseira"] = bool(g("camara_traseira"))
         self.limiar = float(g("limiar_risco"))
@@ -159,11 +174,6 @@ class NoPercecao(Node):
                                y_max=float(g("y_max")), alcance_livre=float(g("alcance_livre")),
                                hfov=float(g("hfov")),
                                linhas_continuas=bool(g("linhas_continuas_ocupadas")))
-        self.pose_omissao = tuple(float(v) for v in g("pose_camara_omissao"))
-        from tf2_ros import Buffer, TransformListener
-        self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self)
-
         self.get_logger().info(f"a carregar os modelos ({g('modelo')}, imgsz {g('imgsz')})...")
         self.pipe = Pipeline(Config(
             modelo=no_projeto(g("modelo")), imgsz=int(g("imgsz")), conf=float(g("conf")),
@@ -173,9 +183,9 @@ class NoPercecao(Node):
             sinais_pt=no_projeto(g("sinais_pt")),
             limiar_risco=self.limiar, seguranca_params=seg_params,
             ego_visual=bool(g("velocidade_visual")),
-            camara_xy=tuple(self.pose_omissao[:2]),
+            camara_xy=(float(cam[0]), float(cam[1])),
             estacionamento=bool(g("estacionamento")),
-            estacionamento_params=json.loads(g("estacionamento_params")),
+            estacionamento_params=estac_params,
             manobras=bool(g("manobras")), manobras_params=json.loads(g("manobras_params")),
             lidar_params=json.loads(g("lidar_params")), rota=no_projeto(g("rota"))),
             log=lambda m: self.get_logger().info(m))
@@ -231,8 +241,11 @@ class NoPercecao(Node):
                 cb = guardar("direcao", lambda m: float(m.drive.steering_angle))
             self.create_subscription(tipo_msg, topico, cb, qos)
 
+        self._subscrever_ins(g("ins_topicos").rstrip("/"))
+
         # ---- thread de processamento (sempre a imagem mais recente) ----
         self._ultima = None
+        self._t_imagem = 0.0
         self._cv = threading.Condition()
         self._parar = False
         self._n_rec = self._n_proc = 0
@@ -243,7 +256,11 @@ class NoPercecao(Node):
 
     # ------------------------------------------------------------------
     def _on_imagem(self, msg):
+        agora = self.get_clock().now().nanoseconds * 1e-9
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        t = agora if t <= 0 else self.relogio.camara(agora, t) if self.relogio else t
         with self._cv:
+            self._t_imagem = t
             self._ultima = msg            # substitui a anterior se ainda não foi tratada
             self._n_rec += 1
             self._cv.notify()
@@ -254,6 +271,26 @@ class NoPercecao(Node):
         q = m.pose.pose.orientation
         rumo = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         return float(m.twist.twist.linear.x), rumo
+
+    def _subscrever_ins(self, base):
+        """INS/GNSS diretos do recetor do G7: só se usam quando o ESKF não publica (ele precisa
+        do encoder da roda; sem ele nunca dá saída)."""
+        if not base:
+            return
+        try:
+            from novatel_oem7_msgs.msg import BESTVEL, INSPVA, INSPVAX
+        except ImportError:
+            self.get_logger().warn("novatel_oem7_msgs não instalado: sem o INS direto do G7")
+            return
+        from percecao.fontes import entregar_ins
+
+        def cb(topico):
+            def f(m):
+                entregar_ins(self.ins, topico, time.monotonic(), m)
+            return f
+        for nome, tipo in (("inspva", INSPVA), ("inspvax", INSPVAX), ("bestvel", BESTVEL),
+                           ("fix", NavSatFix)):
+            self.create_subscription(tipo, f"{base}/{nome}", cb(f"{base}/{nome}"), qos_profile_sensor_data)
 
     @staticmethod
     def _de_navsatfix(m):
@@ -273,6 +310,8 @@ class NoPercecao(Node):
             return
         st = info.get("stamp") or {}
         t = st.get("sec", 0) + st.get("nanosec", 0) * 1e-9
+        if t and self.relogio:
+            self.relogio.lidar(self.get_clock().now().nanoseconds * 1e-9, t)
         # só se guarda aqui (thread do executor); entra no Pipeline no thread do processamento
         self._lidar_obj = (t or self.get_clock().now().nanoseconds * 1e-9, ler_objetos_g04(info))
 
@@ -297,10 +336,12 @@ class NoPercecao(Node):
             self.pipe.lidar(nuv[0], nuvem=nuv[1])
         odom = self._fresco("odom", self.vel_timeout)
         v = odom[0] if odom is not None else self._fresco("vel", self.vel_timeout)
+        v_ins, pose_ins = self.ins.estado(time.monotonic())
+        v = v_ins if v is None else v
         self.pipe.velocidade(v)
         gnss = self._fresco("gnss", self.nav_timeout)
         rumo = odom[1] if odom is not None else None
-        self.pipe.navegacao(pose=None if gnss is None else (gnss[0], gnss[1], rumo),
+        self.pipe.navegacao(pose=pose_ins if gnss is None else (gnss[0], gnss[1], rumo),
                             direcao=self._fresco("direcao", self.nav_timeout),
                             marcha_atras=self._fresco("marcha", 2.0 * self.nav_timeout),
                             pisca=self._fresco("pisca", 2.0 * self.nav_timeout))
@@ -327,20 +368,19 @@ class NoPercecao(Node):
                 while self._ultima is None and not self._parar:
                     self._cv.wait(timeout=0.5)
                 msg, self._ultima = self._ultima, None
+                t = self._t_imagem
             if msg is None:
                 continue
             try:
-                self._processar(msg)
+                self._processar(msg, t)
             except Exception as e:                       # nunca deixa o nó morrer
                 self.get_logger().error(f"erro a processar a imagem: {e!r}",
                                         throttle_duration_sec=2)
 
-    def _processar(self, msg):
+    def _processar(self, msg, t):
         frame = self._descodificar(msg)
         if frame is None:
             return
-        st = msg.header.stamp
-        t = st.sec + st.nanosec * 1e-9 or self.get_clock().now().nanoseconds * 1e-9
         # a velocidade verdadeira só vale enquanto chegar; depois, a estimada pela câmara
         self._entradas_externas()
         res = self.pipe.processar(frame, t)
@@ -364,7 +404,7 @@ class NoPercecao(Node):
         self.pub_pav.publish(C.pavimento(res, h, self.lado_carro))
         self.pub_seg.publish(C.seguranca(res, h))
         if self.grelha_on:
-            gr = self.grelha.construir(res, self._pose_camara(), self.par_grelha)
+            gr = self.grelha.construir(res, par=self.par_grelha)
             # cabeçalho PRÓPRIO: mesmo instante da imagem, outro referencial (não mexer no h,
             # que é o das outras mensagens)
             self.pub_grelha.publish(gr.para_msg(Header(stamp=h.stamp, frame_id=self.frame_grelha)))
@@ -378,21 +418,6 @@ class NoPercecao(Node):
                 f"{len(ag.agentes)} agentes | seguranca: {res.get('seg', {}).get('estado_dist')}")
             self._n_rec = self._n_proc = 0
             self._t_stat = agora
-
-    def _pose_camara(self):
-        """(x, y, yaw) do corpo da câmara no base_link, do /tf_static (URDF). Sem TF
-        (p. ex. um bag sem /tf_static) usa a pose por omissão do parâmetro."""
-        from rclpy.time import Time
-        from tf2_ros import TransformException
-        try:
-            tf = self.tf_buffer.lookup_transform(self.frame_grelha, self.frame_corpo, Time())
-        except TransformException as e:
-            self.get_logger().warn(f"sem TF {self.frame_grelha} <- {self.frame_corpo} ({e}); "
-                                   "a usar a pose por omissão", throttle_duration_sec=10.0)
-            return self.pose_omissao
-        q = tf.transform.rotation
-        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-        return tf.transform.translation.x, tf.transform.translation.y, yaw
 
     def destroy_node(self):
         self._parar = True

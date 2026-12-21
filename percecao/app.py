@@ -81,11 +81,16 @@ def _entregar_lidar(pipe, novo, ja):
 
 def processar(fonte, cfg=None, progresso=None, parar=None, gravar_video=False,
               fich_video="video_anotado.mp4", max_frames=0, estacionamento=False,
-              log=print):
+              log=print, mapa_final=6.0):
     """Percorre a fonte (já aberta) com o Pipeline.
-    progresso(k, n, res, frame) é chamado a cada imagem; parar() -> True interrompe."""
-    from . import desenho
+    progresso(k, n, res, frame) é chamado a cada imagem; parar() -> True interrompe.
+    Com GNSS, o vídeo anotado acaba com o mapa da volta durante mapa_final segundos."""
+    from . import desenho, mapa
     cfg = cfg or Config()
+    if getattr(fonte, "montagem", None):
+        from .montagem import aplicar
+        cfg = aplicar(cfg, fonte.montagem)
+        log("Pose da câmara e do LiDAR: a medida para esta gravação (percecao/montagem.py)")
     pipe = Pipeline(cfg, log=log)
     vw = None
     resultados, stats = [], []
@@ -109,35 +114,45 @@ def processar(fonte, cfg=None, progresso=None, parar=None, gravar_video=False,
         log("Marcha-atrás / pisca do carro no bag")
     if lidar_bag:
         log("LiDAR (G04) no bag: fusão com a câmara e obstáculos no estacionamento")
-    for idx, frame in fonte.iterar():
-        if vel_bag:
-            pipe.velocidade(fonte.velocidade_em(idx))
-        if pose_bag or dir_bag or marcha_bag or pisca_bag:
-            pipe.navegacao(pose=fonte.pose_em(idx) if pose_bag else None,
-                           direcao=fonte.direcao_em(idx) if dir_bag else None,
-                           marcha_atras=fonte.marcha_atras_em(idx) if marcha_bag else None,
-                           pisca=fonte.pisca_em(idx) if pisca_bag else None)
-        if lidar_bag:
-            _entregar_lidar(pipe, fonte.lidar_em(idx), lidar_ja)
-        res = pipe.processar(frame, tempo(idx) if tempo else idx / (fonte.fps or 15.0))
-        resultados.append(res)
-        stats.append(pipe.estatisticas(res, idx))
-        if gravar_video:
-            anot = desenho.desenhar(frame, res, ttc_risco=cfg.limiar_risco,
-                                    estacionamento=estacionamento)
-            if vw is None:
-                os.makedirs(os.path.dirname(fich_video) or ".", exist_ok=True)
-                vw = GravadorVideo(fich_video, fonte.fps or 15.0, anot.shape[1], anot.shape[0])
-            vw.write(anot)
-        if progresso is not None:
-            progresso(idx, n_total, res, frame)
-        elif (idx + 1) % 100 == 0:
-            log(f"... {idx + 1} frames")
-        if (max_frames and idx + 1 >= max_frames) or (parar is not None and parar()):
-            break
-    if vw is not None:
-        vw.release()
-        log(f"Vídeo anotado gravado em {fich_video}")
+    try:
+        for idx, frame in fonte.iterar():
+            if vel_bag:
+                pipe.velocidade(fonte.velocidade_em(idx))
+            if pose_bag or dir_bag or marcha_bag or pisca_bag:
+                pipe.navegacao(pose=fonte.pose_em(idx) if pose_bag else None,
+                               direcao=fonte.direcao_em(idx) if dir_bag else None,
+                               marcha_atras=fonte.marcha_atras_em(idx) if marcha_bag else None,
+                               pisca=fonte.pisca_em(idx) if pisca_bag else None)
+            if lidar_bag:
+                _entregar_lidar(pipe, fonte.lidar_em(idx), lidar_ja)
+            res = pipe.processar(frame, tempo(idx) if tempo else idx / (fonte.fps or 15.0))
+            # a nuvem do LiDAR só serve ao processamento: guardada em cada imagem, uma volta de 11 min
+            # ocupava mais de 1 GB
+            (res.get("lidar") or {}).update(nuvem_xy=None, nuvem_z=None)
+            resultados.append(res)
+            stats.append(pipe.estatisticas(res, idx))
+            if gravar_video:
+                anot = desenho.desenhar(frame, res, ttc_risco=cfg.limiar_risco,
+                                        estacionamento=estacionamento)
+                if vw is None:
+                    os.makedirs(os.path.dirname(fich_video) or ".", exist_ok=True)
+                    vw = GravadorVideo(fich_video, fonte.fps or 15.0, anot.shape[1], anot.shape[0])
+                vw.write(anot)
+            if progresso is not None:
+                progresso(idx, n_total, res, frame)
+            elif (idx + 1) % 100 == 0:
+                log(f"... {idx + 1} frames")
+            if (max_frames and idx + 1 >= max_frames) or (parar is not None and parar()):
+                break
+        tr = mapa.do_resultado(resultados) if vw is not None else None
+        if tr is not None:
+            fim = mapa.quadro(tr, anot.shape[1], anot.shape[0])
+            for _ in range(int(mapa_final * (fonte.fps or 15.0))):
+                vw.write(fim)
+    finally:                           # mesmo que algo falhe a meio, o vídeo fica legível
+        if vw is not None:
+            vw.release()
+            log(f"Vídeo anotado gravado em {fich_video}")
     dt = time.time() - t0
     log(f"Processadas {len(resultados)} frames em {dt:.1f}s ({len(resultados) / max(dt, 1e-9):.1f} fps).")
     return resultados, stats
@@ -152,9 +167,7 @@ def exportar(resultados, stats, cfg, pasta="."):
     if cfg.linhas:
         ex.exportar_linhas_csv(stats, os.path.join(pasta, "linhas.csv"))     # aula 5, ex. 4a
     ex.exportar_stats_csv(stats, os.path.join(pasta, "seguranca.csv"))       # avisos por frame
-    tr = next((r["nav"]["trajeto"] for r in reversed(resultados)
-               if (r.get("nav") or {}).get("trajeto") is not None), None)
-    for fich in mapa.exportar(tr, pasta):
+    for fich in mapa.exportar(mapa.do_resultado(resultados), pasta, t0=resultados[0].get("t") if resultados else None):
         print(f"Mapa da volta: {fich}")
 
 

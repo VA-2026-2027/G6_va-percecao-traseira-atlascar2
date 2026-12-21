@@ -23,7 +23,9 @@
     seguranca_params: "{}"         # JSON, ex. '{"dist_seguranca": 15}'
     limiar_risco: 1.0              # TTC (s): perigo só com 1 s ou menos
     camara_traseira: true
-    altura_camara: 1.45            # m (igual ao CAM_Z do .env; medida com fita métrica no carro)
+    # A pose da câmara e a do Velodyne vêm do .env (CAM_*, VELO_*), pelo percecao.launch.py. Os
+    # dois valores seguintes só servem se o .env não os tiver (CAM_Z ou CAM_PITCH a zero)
+    altura_camara: 1.45            # m, do chão ao centro da lente
     # inclinação da câmara para baixo (graus), do horizonte medido a 640x480 (0,356 da altura).
     # Dá o horizonte em qualquer resolução: a 1280x720 (usb_cam) fica a 222 px (0,308).
     # horizonte_auto: true -> ponto de fuga (vídeos de OUTRAS câmaras)
