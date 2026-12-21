@@ -4,7 +4,7 @@ main.py — aplicação fora de linha da perceção traseira do ATLASCAR2 (Proje
 
 Basta dar Run (ou: python main.py). Faz, numa só passagem sobre a fonte:
   - deteção + rastreio (YOLO) de veículos / duas rodas / peões / sinais
-  - marcações no pavimento: linhas da faixa (+ tipo), passadeiras, linhas de paragem
+  - marcações no pavimento: linhas da faixa (+ tipo), passadeiras, guias de abrandamento, linhas de paragem
   - sinais (modelos treinados: 43 tipos GTSRB + 159 sinais portugueses; ou clássico cor + forma)
   - tempo-para-colisão (TTC) dos veículos que seguem atrás
   - distância (monocular) a cada objeto e AVISOS: distância de segurança,

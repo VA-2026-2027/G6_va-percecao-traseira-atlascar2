@@ -974,6 +974,46 @@ def test_passadeira_grande_nao_sobe_o_limiar_acima_do_branco():
     assert [m["tipo"] for m in r] == ["passadeira"]
 
 
+def _marcas(pinta, luz=False):
+    """Tipos das marcações numa vista de cima sintética; pinta(img, m_lateral, m_fundo)."""
+    from percecao.linhas import PARAMS as PL, DetetorLinhas, chave_ipm, geometria
+    g = geometria(tuple(chave_ipm(1280, 720, 222, dict(PL))))[0]
+    bh, bw = 360, 280
+    img = np.random.default_rng(0).normal(110.0, 4.0, (bh, bw)).astype(np.float32)
+    if luz:                                                          # chão molhado a contraluz
+        img += np.clip((np.arange(bw) - 170) / 60.0, 0, 1)[None, :].astype(np.float32) * 135.0
+    pinta(img, g["ppm"], (bh - 1.0) / (g["x_far"] - g["x_near"]))
+    det = DetetorLinhas()
+    for _ in range(3):
+        r = det._marcacoes(np.clip(img, 0, 255), np.ones((bh, bw), bool), g)
+    return [m["tipo"] for m in r]
+
+
+def test_passadeira_em_lomba_com_xadrez_e_contraluz():
+    def lomba(img, p, q):
+        for c in range(3):                                           # só 3 barras fora do clarão
+            img[int(5 * q):int(9 * q), int((0.3 + c) * p):int((0.8 + c) * p)] = 240.0
+        for k in range(6):                                           # rampa em xadrez, dos dois lados
+            for y in (3.5, 10.5):
+                a = y + 0.5 * (k % 2)
+                img[int(a * q):int((a + 0.5) * q), int(k * 0.5 * p):int((k + 1) * 0.5 * p)] = 240.0
+    assert _marcas(lomba, luz=True) == ["passadeira"]
+
+
+def _transversais(*inicios, esp=0.45):
+    def pinta(img, p, q):
+        for y in inicios:
+            img[int(y * q):int((y + esp) * q), int(0.5 * p):int(3.7 * p)] = 245.0
+    return pinta
+
+
+def test_guias_de_abrandamento_nao_sao_passadeira():
+    assert _marcas(_transversais(9.0, 9.7)) == ["guias"]
+    assert _marcas(_transversais(3.0, 3.7, 7.5, 8.2, 12.0, 12.7)) == ["guias"] * 3
+    assert _marcas(_transversais(6.0, 7.2, 8.4, 9.6)) == ["passadeira"]     # atravessada, à saída da garagem
+    assert _marcas(_transversais(9.0)) == ["linha_paragem"]
+
+
 def _sinal(cor_aro, azul=(200, 80, 10)):
     import cv2
     im = np.full((78, 78, 3), 200, np.uint8)

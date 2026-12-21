@@ -8,7 +8,8 @@ Camadas (de baixo para cima):
   1) Marcações no pavimento: faixa do carro preenchida; linha esquerda a VERMELHO e
      direita a VERDE (como o insertLaneBoundary da aula 5), como FITAS com a largura em
      perspetiva; das tracejadas só os traços que lá estão, com o tipo escrito;
-     PASSADEIRAS (ciano) e LINHAS DE PARAGEM (vermelho/branco) com a distância.
+     PASSADEIRAS (ciano), GUIAS DE ABRANDAMENTO (laranja) e LINHAS DE PARAGEM
+     (vermelho/branco) com a distância.
   2) Guias de ESTACIONAMENTO no chão (opcional): corredor do carro com marcas a
      0.5 / 1 / 2 / 3 m (vermelho -> amarelo -> verde), como nas câmaras de marcha-atrás.
   3) Objetos, cada grupo com a SUA cor (legenda no painel):
@@ -429,6 +430,11 @@ def _marcacoes(img, marcs, e):
             cv2.addWeighted(camada, 0.30, img, 0.70, 0, dst=img)
             cv2.polylines(img, [poli], True, CIANO, max(2, int(2 * e)), cv2.LINE_AA)
             nome, cor = "passadeira", (160, 140, 0)
+        elif m["tipo"] == "guias":
+            cv2.fillPoly(camada, [poli], (0, 140, 255))
+            cv2.addWeighted(camada, 0.30, img, 0.70, 0, dst=img)
+            cv2.polylines(img, [poli], True, (0, 140, 255), max(2, int(2 * e)), cv2.LINE_AA)
+            nome, cor = "guias de abrandamento", (0, 100, 200)
         else:
             cv2.fillPoly(camada, [poli], VERMELHO)
             cv2.addWeighted(camada, 0.35, img, 0.65, 0, dst=img)

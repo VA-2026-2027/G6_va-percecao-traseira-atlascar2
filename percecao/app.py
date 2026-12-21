@@ -222,7 +222,8 @@ def _resumo(stats):
     marc = [s.get("marcacoes") for s in stats if s.get("marcacoes")]
     if marc:
         print(f"Marcações no pavimento: passadeira em {sum('passadeira' in m for m in marc)} frames,"
-              f" linha de paragem em {sum('linha_paragem' in m for m in marc)} frames")
+              f" linha de paragem em {sum('linha_paragem' in m for m in marc)} frames,"
+              f" guias de abrandamento em {sum('guias' in m for m in marc)} frames")
     print(f"Veículos/frame (média): {st.mean(s['nveic'] for s in stats):.2f}")
     print(f"2 rodas/frame (média) : {st.mean(s['nduas'] for s in stats):.2f}")
     print(f"Peões/frame (média)   : {st.mean(s['npeoes'] for s in stats):.2f}")

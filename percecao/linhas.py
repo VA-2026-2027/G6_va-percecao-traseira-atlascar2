@@ -308,6 +308,7 @@ class DetetorLinhas:
         self._clahe = cv2.createCLAHE(clipLimit=self.p["clahe"], tileGridSize=(4, 4))
         self._marcas = None
         self._hist_marc = {}
+        self._atravessada = 0                        # imagens desde a última passadeira atravessada
         self.debug = {}
 
     # ------------------------------------------------------------------
@@ -358,7 +359,7 @@ class DetetorLinhas:
         # (todas as vistas NESTA imagem, mesmo antes da confirmação temporal do desenho)
         ppm_r = (p["bev_h"] - 1.0) / max(g["x_far"] - g["x_near"], 1e-6)
         mr = int(0.6 * ppm_r)
-        for _, r0, r1, _, _ in getattr(self, "_marc_brutas", []):
+        for _, r0, r1, *_ in getattr(self, "_marc_brutas", []):
             marcas[max(0, r0 - mr):r1 + mr, :] = False
         self._marcas = marcas
 
@@ -390,12 +391,14 @@ class DetetorLinhas:
         return out
 
     def _marcacoes(self, branco, val, g):
-        """Passadeira (zebra) e linha de paragem, na vista de cima.
+        """Passadeira (zebra), guias de abrandamento e linha de paragem, na vista de cima.
         Na vista de cima as escalas são métricas (aprox.), por isso as regras são em m:
-          - passadeira: numa mesma linha, >= 3 barras claras de 0.3-0.9 m de largura,
-            espaçadas com regularidade, ao longo de >= 1.2 m de profundidade;
-          - linha de paragem: barra clara TRANSVERSAL >= 1.6 m de comprimento e
-            0.15-0.7 m de espessura.
+          - passadeira: >= 3 barras paralelas de 0,3-0,9 m de largura e >= 1,2 m de comprimento,
+            com asfalto entre elas e espaçadas com regularidade (_zebra); ou, atravessada
+            (o carro sai de uma garagem), >= 3 barras transversais com ~0,7 m entre elas;
+          - guias de abrandamento: barras transversais aos pares, quase coladas (< 0,35 m);
+          - linha de paragem: UMA barra transversal >= 1,6 m de comprimento e 0,15-0,7 m de
+            espessura.
         Confirmação temporal (3 das últimas 5 frames) para não piscar."""
         bh, bw = branco.shape
         ppm = g["ppm"]                                             # px/m (lateral)
@@ -404,68 +407,21 @@ class DetetorLinhas:
         vals = branco[dentro]
         achados = []
         if vals.size > 500:
-            thr = max(float(np.percentile(vals, 85)), float(vals.mean() + 1.5 * vals.std()))
-            # com uma passadeira grande à vista a tinta é boa parte da imagem e esse limiar passava
-            # dos 255 (nada era branco): para as barras da passadeira, nunca acima de 85 % do
-            # caminho do asfalto à tinta. A linha de paragem é pequena e fica com o limiar alto
-            asfalto, tinta = np.percentile(vals, (25, 99))
-            limpa = lambda lim: cv2.morphologyEx(((branco >= max(150.0, lim)) & dentro).astype(np.uint8),
-                                                 cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
-            claro = limpa(min(thr, float(asfalto + 0.85 * (tinta - asfalto))))
-            # ---- passadeira: barras longitudinais repetidas ----
-            lmin, lmax = 0.3 * ppm, 0.9 * ppm
-            linha_zebra = np.zeros(bh, bool)
-            extremos = {}
-            # troços claros de todas as linhas de uma vez (inícios e fins vêm pela mesma ordem)
-            d = np.diff(np.pad(claro.astype(np.int8), ((0, 0), (1, 1))), axis=1)
-            ri, ci = np.nonzero(d == 1)
-            _, cf = np.nonzero(d == -1)
-            ok = ((cf - ci) >= lmin) & ((cf - ci) <= lmax)
-            ri, ci, cf = ri[ok], ci[ok], cf[ok]
-            for r in np.flatnonzero(np.bincount(ri, minlength=bh) >= 3):
-                sel = ri == r
-                cen = (ci[sel] + cf[sel]) / 2.0
-                gaps = np.diff(cen)
-                if gaps.min() > 0.6 * ppm and gaps.std() < 0.35 * gaps.mean():
-                    linha_zebra[r] = True
-                    # entre as barras vê-se asfalto (num reflexo no chão molhado o meio também é claro)
-                    meio = ((cf[sel][:-1] + ci[sel][1:]) / 2.0).astype(int)
-                    if np.median(branco[r, meio]) > asfalto + 0.35 * (tinta - asfalto):
-                        linha_zebra[r] = False
-                        continue
-                    extremos[r] = (int(ci[sel].min()), int(cf[sel].max()))
-            for r0, r1 in _corridas(linha_zebra, int(0.25 * ppm_r)):
-                if r1 - r0 >= 1.2 * ppm_r:
-                    cs = [extremos[r] for r in range(r0, r1) if r in extremos]
-                    # a primeira e a última barra: a mediana deixava de fora parte da passadeira
-                    c0 = int(np.percentile([c[0] for c in cs], 10))
-                    c1 = int(np.percentile([c[1] for c in cs], 90))
-                    achados.append(("passadeira", r0, r1, c0, c1))
-            # ---- linha de paragem: barra transversal ----
-            comp = cv2.morphologyEx(limpa(thr).astype(np.uint8), cv2.MORPH_OPEN,
-                                    np.ones((1, max(3, int(1.6 * ppm))), np.uint8)) > 0
-            linhas_t = comp.sum(1) >= 1.6 * ppm
-            for r0, r1 in _corridas(linhas_t, 1):
-                esp = (r1 - r0) / ppm_r
-                perto_zebra = any(a[0] == "passadeira" and a[1] - 5 <= r0 <= a[2] + 5
-                                  for a in achados)
-                if 0.15 <= esp <= 0.7 and not perto_zebra:
-                    cols = np.flatnonzero(comp[r0:r1].any(0))
-                    achados.append(("linha_paragem", r0, r1, int(cols.min()), int(cols.max())))
-        # várias barras transversais seguidas = passadeira vista de lado (as barras de
-        # uma zebra também são transversais quando a câmara olha na diagonal)
-        barras = sorted([a for a in achados if a[0] == "linha_paragem"], key=lambda a: a[1])
-        vao = (barras[-1][1] - barras[0][2]) / ppm_r if barras else 0.0
-        if len(barras) >= 3 and vao > 8.0:          # três linhas de paragem espalhadas: são reflexos
-            achados = [a for a in achados if a[0] != "linha_paragem"]
-        elif len(barras) >= 2 and vao <= (4.0 if len(barras) == 2 else 8.0):
-            achados = [a for a in achados if a[0] != "linha_paragem"]
-            achados.append(("passadeira", barras[0][1], barras[-1][2],
-                            min(a[3] for a in barras), max(a[4] for a in barras)))
+            asfalto, tinta = (float(v) for v in np.percentile(vals, (25, 99)))
+            achados = [("passadeira",) + z for z in self._zebra(branco, dentro, asfalto, tinta, ppm, ppm_r)]
+            n_zebras = len(achados)
+            perto = lambda r: any(a[1] - 5 <= r <= a[2] + 5 for a in achados)
+            for cadeia in self._barras_transversais(branco, dentro, asfalto, tinta, ppm, ppm_r):
+                achados = achados + self._transversais([b for b in cadeia if not perto(b[0])], ppm_r)
+            # ao sair de uma passadeira atravessada, a última barra que se vê não é uma linha de paragem
+            atravessada = any(a[0] == "passadeira" for a in achados[n_zebras:])
+            self._atravessada = 30 if atravessada else max(self._atravessada - 1, 0)
+            if self._atravessada:
+                achados = [a for a in achados if a[0] != "linha_paragem"]
         # duas zebras quase juntas são a mesma, e ao longe uma linha de paragem não se distingue
         zebras = sorted((a for a in achados if a[0] == "passadeira"), key=lambda a: a[1])
-        achados = [a for a in achados if a[0] != "passadeira"
-                   and g["x_far"] - a[2] / ppm_r <= 12.0]
+        achados = [a for a in achados if a[0] == "guias"
+                   or (a[0] == "linha_paragem" and g["x_far"] - a[2] / ppm_r <= 12.0)]
         for z in zebras:
             u = achados[-1] if achados and achados[-1][0] == "passadeira" else None
             if u is not None and z[1] - u[2] <= 2.0 * ppm_r:
@@ -474,18 +430,183 @@ class DetetorLinhas:
                 achados.append(z)
         self._marc_brutas = list(achados)
         saida = []
-        for tipo in ("passadeira", "linha_paragem"):
+        for tipo in ("passadeira", "guias", "linha_paragem"):
             h = self._hist_marc.setdefault(tipo, deque(maxlen=5))
             atual = [a for a in achados if a[0] == tipo]
             h.append(bool(atual))
             if atual and sum(h) >= 3:
-                for _, r0, r1, c0, c1 in atual:
-                    cant = [(r0, c0), (r0, c1), (r1, c1), (r1, c0)]
+                for _, r0, r1, c0, c1, *cant in atual:
+                    cant = cant[0] if cant else [(r0, c0), (r0, c1), (r1, c1), (r1, c0)]
                     pts = [[float(v) for v in bev_para_img(r, c, g)] for r, c in cant]
                     dist = g["x_far"] - (r1 / (bh - 1.0)) * (g["x_far"] - g["x_near"])
                     saida.append(dict(tipo=tipo, pts=pts, dist=float(dist),
                                       bev=(int(r0), int(r1), int(c0), int(c1))))
         return saida
+
+    @staticmethod
+    def _zebra(branco, dentro, asfalto, tinta, ppm, ppm_r):
+        """Passadeiras com as barras ao longo da estrada: [(r0, r1, c0, c1, cantos)].
+        O contraste é LOCAL (top-hat na horizontal: a barra contra o asfalto dos dois lados): com
+        o chão molhado a contraluz, ou numa lomba, um limiar para a imagem toda perde as barras."""
+        fundo = np.where(dentro, branco, asfalto).astype(np.float32)
+        k = int(1.0 * ppm) | 1
+        alto = cv2.morphologyEx(fundo, cv2.MORPH_TOPHAT, np.ones((1, k), np.uint8))
+        m = ((alto >= max(30.0, 0.35 * (tinta - asfalto))) & dentro).astype(np.uint8)
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((max(3, int(0.4 * ppm_r)), max(3, int(0.12 * ppm))), np.uint8))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+        barras = []
+        for i in range(1, n):
+            x, y, w, h, area = st[i]
+            if not 1.2 * ppm_r <= h <= 9.0 * ppm_r:              # numa lomba a vista de cima estica
+                continue
+            larg = area / float(h)                               # largura média, mesmo inclinada
+            if not 0.25 * ppm <= larg <= 0.9 * ppm:
+                continue
+            rr, cc = np.nonzero(lab[y:y + h, x:x + w] == i)
+            decl, c_ = np.polyfit(rr, cc, 1)                     # eixo da barra (coluna = f(linha))
+            if np.abs(cc - (decl * rr + c_)).mean() > 0.4 * larg:
+                continue                                         # não é uma barra direita
+            barras.append(dict(r0=y, r1=y + h, larg=larg, decl=decl, c0=x, c1=x + w,
+                               col=lambda r, d=decl, b=c_ + x, y=y: d * (r - y) + b))
+        barras.sort(key=lambda b: b["col"]((b["r0"] + b["r1"]) / 2.0))
+        saida, usadas = [], set()
+        for i in range(len(barras)):
+            if i in usadas:
+                continue
+            grupo = [i]
+            for j in range(i + 1, len(barras)):
+                a, b = barras[grupo[-1]], barras[j]
+                r0, r1 = max(a["r0"], b["r0"]), min(a["r1"], b["r1"])
+                if r1 - r0 < 0.6 * min(a["r1"] - a["r0"], b["r1"] - b["r0"]) or abs(a["decl"] - b["decl"]) > 0.35:
+                    continue
+                r = (r0 + r1) / 2.0
+                passo = b["col"](r) - a["col"](r)
+                if passo > 1.6 * ppm:
+                    break
+                if passo >= 0.6 * ppm and passo - (a["larg"] + b["larg"]) / 2.0 >= 0.25 * ppm:
+                    grupo.append(j)
+            if len(grupo) < 3:
+                continue
+            g_ = [barras[j] for j in grupo]
+            r = float(np.median([(b["r0"] + b["r1"]) / 2.0 for b in g_]))
+            passos = np.diff([b["col"](r) for b in g_])
+            if passos.std() > 0.25 * passos.mean():
+                continue
+            # as barras são brancas como a tinta da imagem (reflexos de pilaretes na água: <= 0,6)
+            t0, t1 = (int(np.median([b[k] for b in g_])) for k in ("r0", "r1"))
+            meio = branco[t0 + (t1 - t0) // 4:t1 - (t1 - t0) // 4, min(b["c0"] for b in g_):max(b["c1"] for b in g_)]
+            if np.percentile(meio, 85) < asfalto + 0.63 * (tinta - asfalto):
+                continue
+            usadas.update(grupo)
+            # contorno: as pontas das barras em linha reta (mediana, que uma pode estar tapada)
+            pontas = {}
+            for k in ("r0", "r1"):
+                c = np.array([b["col"](b[k]) for b in g_])
+                y = np.array([b[k] for b in g_], float)
+                q, w = np.triu_indices(len(g_), 1)
+                d = float(np.median((y[w] - y[q]) / np.maximum(c[w] - c[q], 1.0)))
+                y0 = float(np.median(y - d * c))
+                pontas[k] = [(d * c[i_] + y0, c[i_] + s * g_[i_]["larg"] / 2.0) for i_, s in ((0, -1), (-1, 1))]
+            cant = pontas["r0"] + pontas["r1"][::-1]                   # (linha, coluna) dos 4 cantos
+            saida.append((int(np.median([b["r0"] for b in g_])), int(np.median([b["r1"] for b in g_])),
+                          int(min(b["c0"] for b in g_)), int(max(b["c1"] for b in g_)), cant))
+        return saida
+
+    @staticmethod
+    def _barras_transversais(branco, dentro, asfalto, tinta, ppm, ppm_r):
+        """Barras claras atravessadas na estrada, com >= 1,6 m de comprimento, em cadeias (as que
+        ficam umas atrás das outras, de longe para perto): [[(r0, r1, c0, c1, dupla, tinta, degrau)]].
+        dupla: duas barras quase coladas que a imagem já não separa bem; tinta: fração da barra tão
+        clara como a tinta da imagem; degrau: diferença para o chão antes e depois (níveis)."""
+        fundo = np.where(dentro, branco, asfalto).astype(np.float32)
+        alto = cv2.morphologyEx(fundo, cv2.MORPH_TOPHAT, np.ones((int(1.9 * ppm_r) | 1, 1), np.uint8))
+        m = ((alto >= max(35.0, 0.45 * (tinta - asfalto))) & dentro).astype(np.uint8)
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((1, max(3, int(0.15 * ppm))), np.uint8))   # fissuras
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, max(3, int(1.6 * ppm))), np.uint8))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+        barras = []
+        for i in range(1, n):
+            x, y, w, h, area = st[i]
+            esp = area / float(w)                                # espessura média, mesmo inclinada
+            if not 0.15 * ppm_r <= esp <= 1.8 * ppm_r:
+                continue
+            rr, cc = np.nonzero(lab[y:y + h, x:x + w] == i)
+            decl, r_ = np.polyfit(cc, rr, 1)
+            if abs(decl) > 0.35 or np.abs(rr - (decl * cc + r_)).mean() > 0.4 * esp:
+                continue
+            dupla = False
+            if esp > 0.8 * ppm_r:                                # demasiado grossa para uma barra só
+                rel = np.round(rr - (decl * cc + r_)).astype(int)
+                q = int(esp / 2)
+                perfil = np.array([branco[y + rr[rel == k], x + cc[rel == k]].mean() if (rel == k).any() else 0.0
+                                   for k in range(-q, q + 1)])
+                k = len(perfil) // 3
+                dupla = perfil[k:-k].min() < min(perfil[:k].max(), perfil[-k:].max()) - 10.0
+                if not dupla:
+                    continue
+            barras.append((decl, r_ + y - decl * x, esp, x, x + w, dupla))
+        cadeias = []
+        for b in sorted(barras, key=lambda b: b[0] * (b[3] + b[4]) / 2.0 + b[1]):
+            for c in cadeias:
+                u = c[-1]
+                if min(u[4], b[4]) - max(u[3], b[3]) >= 0.5 * min(u[4] - u[3], b[4] - b[3]):
+                    c.append(b)
+                    break
+            else:
+                cadeias.append([b])
+        vals = branco[dentro]
+        claro = max(150.0, float(np.percentile(vals, 85)), float(vals.mean() + 1.5 * vals.std()))
+        lado = max(4, int(0.35 * ppm_r))
+        saida = []
+        for c in cadeias:
+            col = float(np.median([(b[3] + b[4]) / 2.0 for b in c]))   # todas medidas na mesma coluna
+            boas = []
+            for d, o, e, x0, x1, dp in c:
+                meio = d * col + o
+                r0, r1 = max(int(round(meio - e / 2)), 0), int(round(meio + e / 2))
+                z = branco[r0:r1, x0:x1]
+                # reflexos, juntas e bordos do asfalto ficam longe do branco da tinta
+                if x1 - x0 < 1.6 * ppm or not z.size or np.median(z) < asfalto + 0.6 * (tinta - asfalto):
+                    continue
+                antes, depois = branco[max(r0 - lado, 0):max(r0 - 2, 0), x0:x1], branco[r1 + 2:r1 + lado, x0:x1]
+                chao = max([float(np.median(q)) for q in (antes, depois) if q.size] or [255.0])
+                boas.append((r0, r1, int(x0), int(x1), dp, float((z >= claro).mean()), float(np.median(z)) - chao))
+            if boas:
+                saida.append(sorted(boas))
+        return saida
+
+    @staticmethod
+    def _transversais(barras, ppm_r):
+        """Uma cadeia de barras transversais (ver _barras_transversais), separada pelo intervalo
+        entre elas: coladas aos pares = guias de abrandamento; >= 3 a ~0,7 m = passadeira
+        atravessada; sozinha = linha de paragem (duas a ~0,7 m: não se sabe, não se diz nada).
+        Medido na volta de 21/12: a tinta enche ~70 % das guias e das linhas de paragem reais e
+        quase 0 % das falsas; o degrau das linhas de paragem é de 70-120 níveis."""
+        junta = lambda tipo, bs: (tipo, bs[0][0], bs[-1][1], min(b[2] for b in bs), max(b[3] for b in bs))
+        vao = [(b[0] - a[1]) / ppm_r for a, b in zip(barras, barras[1:])]
+        achados, i = [], 0
+        while i < len(barras):
+            j = i
+            while j < len(vao) and vao[j] < 0.35:
+                j += 1
+            if j > i or barras[i][4]:
+                g_ = barras[i:j + 1]
+                comp = [b[3] - b[2] for b in g_]
+                if min(b[5] for b in g_) >= 0.4 and min(comp) >= 0.5 * max(comp):
+                    achados.append(junta("guias", g_))
+                i = j + 1
+                continue
+            while j < len(vao) and 0.35 <= vao[j] <= 1.2 and not barras[j + 1][4]:
+                j += 1
+            if j - i >= 2:
+                a, b = barras[i], barras[j]
+                achados.append(junta("passadeira", barras[i:j + 1])
+                               + ([(a[0], a[2]), (a[0], a[3]), (b[1], b[3]), (b[1], b[2])],))
+            elif (j == i and 0.15 * ppm_r <= barras[i][1] - barras[i][0] <= 0.8 * ppm_r
+                  and barras[i][5] >= 0.5 and barras[i][6] >= 35.0):
+                achados.append(junta("linha_paragem", barras[i:i + 1]))
+            i = j + 1
+        return achados
 
     # ------------------------------------------------------------------
     def _tracos(self, coef, rn_top, g):

@@ -178,7 +178,7 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             tps = [f"{s}: {(lin.get(k) or {}).get('tipo')}" for k, s in (("esq", "esq"), ("dir", "dir"))
                    if lin.get(k)]
             nl = f"{nl} ({', '.join(tps)})" if tps else nl
-            marcs = [m["tipo"].replace("_", " ") for m in lin.get("marcacoes", [])]
+            marcs = [{"guias": "guias de abrandamento"}.get(m["tipo"], m["tipo"].replace("_", " ")) for m in lin.get("marcacoes", [])]
             extra = f"&nbsp;&nbsp; <b>Pavimento</b> {', '.join(marcs)}" if marcs else ""
             self.lblInfo.setText(
                 f"<b>Linhas</b> {nl}{extra}&nbsp;&nbsp; "

@@ -65,7 +65,7 @@ fora de linha.
 | `/g06/grelha_local` | nav_msgs/OccupancyGrid | `base_link` | grelha de ocupação atrás do carro |
 | `/g06/percecao/agentes` | va_percecao_msgs/Agentes | `camera_tras_optical_frame` | veículos, duas rodas, peões e sinais: ID, distância, faixa (lado do carro), TTC, velocidade de aproximação, movimento (`parado`, `segue`, `contrario`) |
 | `/g06/percecao/deteccoes` | vision_msgs/Detection2DArray | idem | as mesmas caixas em tipos normalizados |
-| `/g06/percecao/pavimento` | va_percecao_msgs/Pavimento | idem | linhas da faixa e tipo (com os traços reais das tracejadas), divisória estimada, passadeiras, linhas de paragem |
+| `/g06/percecao/pavimento` | va_percecao_msgs/Pavimento | idem | linhas da faixa e tipo (com os traços reais das tracejadas), divisória estimada, passadeiras, guias de abrandamento, linhas de paragem |
 | `/g06/percecao/seguranca` | va_percecao_msgs/EstadoSeguranca | idem | veículo atrás (distância, distância mínima, TTC), mudança de faixa, espaço livre, marcha-atrás (TTC ao obstáculo), velocidade do carro usada e de onde veio, avisos |
 | `/g06/visualizacao/imagem_anotada/compressed` | sensor_msgs/CompressedImage | idem | imagem com o painel, caixas, faixa e vista de topo (só se alguém subscrever) |
 | `/g06/visualizacao/marcadores` | visualization_msgs/MarkerArray | `camera_tras_link` | agentes em 3D |
@@ -284,8 +284,10 @@ resto, uma primeira estimativa da rotação, com a mesma navegação e sem as co
 - **Seguidor:** o carro que veio atrás entre os 260 e os 403 s é seguido, também parado nos semáforos.
 - **Estacionamento:** o assistente ligou-se nas três marchas-atrás (saída do edifício, inversão aos 430 s e
   lugar aos 512 s) e só aí. No lugar, restos de chão davam um falso "obstáculo a 0,9 m"; já não dão.
-- **Passadeiras e linhas de paragem**, vistas uma a uma (as que duram mais de 3 imagens): 23 das 25
-  passadeiras detetadas são reais; das 14 linhas de paragem, 13. Os dois erros das passadeiras são barras de aviso no chão e um reflexo.
+- **Passadeiras, guias de abrandamento e linhas de paragem**, vistas uma a uma (as que duram mais de 3 imagens)
+  nos troços da volta que as têm, cerca de metade da gravação: as 37 passadeiras detetadas são reais, incluindo
+  as das lombas a contraluz (83, 100 e 113 s); das 23 linhas de paragem, 22. As guias dos 321 s já não passam por
+  passadeira; um lancil dá um falso aviso de guias durante 4 imagens (65 s).
 - **Sinais**, em 83 passagens anotadas à mão: 37 com o nome certo, 14 errado e 32 só com a categoria
   (antes 37, 34 e 12).
 - **O que ainda falha:** cerca de 5 s de aviso de ângulo morto com carros estacionados (474 s e 561–572 s) e,
@@ -578,8 +580,10 @@ montagens anteriores.
 - **Só tinta:** uma candidata só é linha se for estreita (≤ 0,35 m), mais clara do que o asfalto
   dos **dois** lados (afasta bermas, calçada e riscas de passadeira) e organizada em traços de pelo
   menos 1,2 m. As barras das passadeiras e linhas de paragem saem da procura.
-- **Passadeiras e linhas de paragem:** confirmadas em 3 das últimas 5 imagens; entre as barras tem de se
-  ver asfalto (afasta reflexos no chão molhado), e a linha de paragem só conta até 12 m e em marcha à frente.
+- **Passadeiras, guias de abrandamento e linhas de paragem:** confirmadas em 3 das últimas 5 imagens. As barras
+  são procuradas pelo contraste com o chão ao lado, e não por um limiar para a imagem toda, que falhava nas
+  lombas a contraluz. Passadeira: três ou mais barras paralelas com espaçamento regular; guias: barras
+  transversais aos pares, quase coladas; linha de paragem: uma barra só, até 12 m e em marcha à frente.
 - **No tempo:** cada linha é procurada perto de onde estava; uma posição muito diferente só é aceite
   se se repetir em 5 imagens (mudança de faixa real). O tipo só muda quando o outro ocupa 70 % das
   últimas 15 imagens; uma linha confirmada esbate-se quando deixa de ser vista.
