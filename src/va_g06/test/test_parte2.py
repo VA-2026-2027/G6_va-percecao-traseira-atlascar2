@@ -6,6 +6,7 @@ import os
 
 import cv2
 import numpy as np
+import pytest
 
 from percecao.egomovimento import EgoMovimento
 from percecao.estacionamento import Estacionamento
@@ -1208,6 +1209,7 @@ def test_veiculos_diferentes_so_conta_os_seguidos_um_segundo():
 
 
 def test_graficos_da_analise(tmp_path):
+    pytest.importorskip("matplotlib")         # só na aplicação: a imagem Docker não o traz
     from percecao import graficos
     st = [dict(frame=k, t=k / 15, nlinhas=2, nveic=k % 4, nduas=0, npeoes=1, nsinais=0, estado_dist="ok",
                ttc_min=float("inf") if k % 2 else 4.0, dist_atras=None if k < 10 else 12.0) for k in range(1500)]
