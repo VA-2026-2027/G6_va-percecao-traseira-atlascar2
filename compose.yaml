@@ -12,6 +12,7 @@
 #   ... --profile lidar                               -> + Velodyne e a perceção 3D do G04
 #   ... --profile gravar                              -> grava os sensores e os resultados em ./data
 #                                                        (do LiDAR só os pacotes: o resto refaz-se)
+#   ... --profile verificar                           -> só diz se os sensores enviam dados, sem gravar
 #   ... --profile foxglove                            -> foxglove_bridge (porta 8765)
 #   ... --profile rviz                                -> rviz2 (Linux, X11)
 #   docker compose --profile rgbd up camera_rgbd      -> câmara RGB-D (driver Orbbec, profundidade)
@@ -24,6 +25,7 @@ x-ros: &ros
     args:
       BASE_IMAGE: ${BASE_IMAGE:-ros:jazzy-ros-base}
       TORCH_INDEX: ${TORCH_INDEX:-https://download.pytorch.org/whl/cu128}
+      TENSORRT: ${TENSORRT:-0}
   image: va/${GRUPO:-g06}:latest
   network_mode: host          # Linux: o contentor usa a rede do portátil (sensores, DDS)
   ipc: host                   # necessário para o Fast DDS entre contentores com rede host
@@ -161,6 +163,13 @@ services:
       bash -c 'exec ros2 bag record -s mcap
       -o /data/${GRUPO:-g06}_atlascar2_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
       -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_packets|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
+
+  sensores:                   # vigia: avisa logo no terminal se um sensor não enviar nada ou se calar
+    <<: *ros
+    profiles: [gravar, verificar]
+    command: >
+      ros2 run va_g06 sensores --ros-args -r __ns:=/${GRUPO:-g06} -p grupo:=${GRUPO:-g06}
+      -p esperados:=${SENSORES:-camara,gnss,can,encoder,lidar,percecao}
 
   foxglove:
     <<: *ros

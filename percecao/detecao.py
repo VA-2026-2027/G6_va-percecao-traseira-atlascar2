@@ -11,7 +11,12 @@ detetar(frame) devolve um dict por grupo (os 4 do plano de trabalho):
    'sinais':     {...}}
 bb = [x, y, w, h] com (x,y) no canto superior esquerdo (píxeis).
 """
+import importlib.util
+
+import numpy as np
 from ultralytics import YOLO
+
+from .acelerar import forma_rede, pesos_normais
 
 # COCO (nomes do YOLO) -> grupos do projeto
 GRUPO = {
@@ -21,11 +26,6 @@ GRUPO = {
     "stop sign": "sinais",
 }
 GRUPOS = ("veic", "duas_rodas", "peoes", "sinais")
-
-# nome PT de cada classe COCO (para as etiquetas)
-NOME_PT = {"car": "carro", "truck": "camiao", "bus": "autocarro",
-           "bicycle": "bicicleta", "motorcycle": "mota", "person": "peao",
-           "stop sign": "STOP"}
 
 
 def _vazio():
@@ -42,17 +42,51 @@ def _sobreposicao(a, b):
 
 class Detetor:
     def __init__(self, modelo="modelos/yolo11n.pt", conf=0.25, imgsz=640,
-                 usar_track=True, tracker="bytetrack.yaml", dispositivo=None):
-        self.model = YOLO(modelo)
+                 usar_track=True, tracker="bytetrack.yaml", dispositivo=None, log=print):
+        self.log = log
         self.extra = {} if dispositivo in (None, "") else {"device": dispositivo}
         self.conf = conf
         self.imgsz = imgsz
         self.usar_track = usar_track
         self.tracker = tracker
-        self.names = self.model.names
         self._cruas = None
-        if usar_track:                # antes de o seguidor trocar as caixas pelas dele
+        self._engine = str(modelo).endswith(".engine")     # TensorRT (percecao/acelerar.py)
+        if self._engine:
+            try:
+                if dispositivo == "cpu" or importlib.util.find_spec("tensorrt") is None:
+                    raise RuntimeError("precisa de uma GPU NVIDIA e do pacote tensorrt")
+                self._abrir(modelo)
+                # uma imagem vazia: carrega-o já, e diz o tamanho para que foi feito
+                self.model.predict(np.zeros((720, 1280, 3), np.uint8), verbose=False, **self.extra)
+                self._forma = tuple(self.model.predictor.model.imgsz)
+                self.log(f"YOLO em TensorRT: {modelo}")
+            except Exception as e:    # outra placa, outro driver, ficheiro em falta...
+                self._modelo_normal(modelo, e)
+        else:
+            self._abrir(modelo)
+        self._por_confirmar = modelo if self._engine else None
+
+    def _abrir(self, modelo):
+        self.model = YOLO(modelo, task="detect")
+        self.names = self.model.names
+        if self.usar_track:           # antes de o seguidor trocar as caixas pelas dele
             self.model.add_callback("on_predict_postprocess_end", self._guardar_cruas)
+
+    def _modelo_normal(self, engine, motivo):
+        """O .engine não serve aqui: usa o .pt com o mesmo nome (mais lento, mesmas deteções)."""
+        pt = pesos_normais(engine)
+        if pt is None:
+            raise RuntimeError(f"{engine} não pode ser usado ({motivo}) e não há o .pt com o mesmo nome")
+        self.log(f"AVISO: TensorRT não usado ({motivo}); a usar {pt}")
+        self._engine = False
+        self._abrir(pt)
+
+    def _confirmar_forma(self, frame):
+        """O .engine tem um tamanho de imagem fixo: com outro formato perdia resolução."""
+        engine, self._por_confirmar = self._por_confirmar, None
+        tem, quer = self._forma, forma_rede(*frame.shape[:2], self.imgsz)
+        if tem != quer:
+            self._modelo_normal(engine, f"feito para {tem[1]}x{tem[0]}, esta imagem pede {quer[1]}x{quer[0]}")
 
     def _guardar_cruas(self, predictor):
         b = predictor.results[0].boxes
@@ -76,6 +110,8 @@ class Detetor:
         return out
 
     def detetar(self, frame):
+        if self._por_confirmar:
+            self._confirmar_forma(frame)
         if self.usar_track:
             r = self.model.track(frame, persist=True, conf=self.conf, imgsz=self.imgsz,
                                  tracker=self.tracker, verbose=False, **self.extra)[0]

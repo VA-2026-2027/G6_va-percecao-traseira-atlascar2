@@ -14,9 +14,12 @@ Basta dar Run (ou: python main.py). Faz, numa só passagem sobre a fonte:
   - player interativo no fim (recuar, avançar, velocidade, seek)
 Para o apoio ao estacionamento (3D/RGB-D) ver percecao/percecao3d.py.
 
-Edita o bloco CONFIG abaixo e corre. (Também aceita variáveis de ambiente
-VA_FONTE, VA_MAX_FRAMES, VA_MOSTRAR, VA_GRAFICOS — úteis para testes rápidos.)
+Edita o bloco CONFIG abaixo e corre, ou dá a gravação na linha de comandos:
+    python main.py [gravação]
+(Também aceita variáveis de ambiente VA_FONTE, VA_MAX_FRAMES, VA_MOSTRAR, VA_GRAFICOS,
+úteis para testes rápidos. Para mais opções: python -m percecao --help)
 """
+import argparse
 import os
 
 # ========================= CONFIG (edita e dá Run) =========================
@@ -25,7 +28,7 @@ FONTE = r"data\videos_teste\videoplayback.mp4"   # relativo à pasta do projeto
 #   -> vídeo .avi/.mp4, pasta de imagens, OU pasta/.mcap de um rosbag (converte sozinho)
 #   Exemplos (Windows):
 #     FONTE = r"C:\Users\tomas\Desktop\o_meu_video.mp4"
-#     FONTE = r"data\g02_camtras_20261104_160818_percurso1"   # pasta do bag
+#     FONTE = r"data\bags_ros2\g02_camtras_20261104_160818_percurso1"   # pasta do bag
 FONTE = os.environ.get("VA_FONTE", FONTE)   # (permite também definir por variável de ambiente)
 MODELO = "modelos/yolo11m.pt"  # modelo YOLO (descarregado na 1.ª vez). 'm' = bom equilíbrio
                            #   precisão/velocidade com GPU. Sem GPU: "modelos/yolo11n.pt" + IMGSZ=640.
@@ -64,10 +67,14 @@ FICH_GT = ""               # ground truth .json (opcional) -> avaliação de mé
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("fonte", nargs="?", help="gravação a analisar (omissão: FONTE, no bloco CONFIG)")
+    a = ap.parse_args()
+    fonte = os.path.abspath(a.fonte) if a.fonte else FONTE
     os.chdir(os.path.dirname(os.path.abspath(__file__)))   # corre a partir do Projeto/
     from percecao.app import executar
     from percecao.pipeline import Config
-    executar(FONTE,
+    executar(fonte,
              Config(modelo=MODELO, imgsz=IMGSZ, conf=CONF, usar_track=USAR_TRACK,
                     linhas=LINHAS, linhas_params=LINHAS_PARAMS,
                     sinais_det=SINAIS_DET, sinais_cls=SINAIS_CLS, sinais_pt=SINAIS_PT,

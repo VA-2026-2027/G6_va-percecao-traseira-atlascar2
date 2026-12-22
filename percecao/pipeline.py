@@ -81,7 +81,7 @@ class Pipeline:
         self.origem_chao = (float(cfg.camara_xy[0]), 0.0)
         self.log = log
         self.det = detecao.Detetor(cfg.modelo, conf=cfg.conf, imgsz=cfg.imgsz,
-                                   usar_track=cfg.usar_track, dispositivo=cfg.dispositivo)
+                                   usar_track=cfg.usar_track, dispositivo=cfg.dispositivo, log=log)
 
         self.rec_sinais = None
         if cfg.sinais_det and _ponteiro_lfs(cfg.sinais_det):
@@ -210,8 +210,7 @@ class Pipeline:
         if self.seguranca is not None:     # cruza o TTC da caixa com a distância e a velocidade
             self.seguranca.analisar(frame.shape, res, t)
             self._parte2(res, frame.shape, t, geo)
-        ttcs = [v for g in ("veic", "duas_rodas") for v in (res[g].get("ttc") or [])]
-        res["ttc_min"] = min((v for v in ttcs if v is not None), default=float("inf"))
+        res["ttc_min"] = ttc_minimo(res)
         res["sinais_vistos"] = self.memoria_sinais.atualizar(frame, res["sinais"], t)
         if self.estab is not None:            # só para o desenho (os dados ficam medidos)
             res["estab"] = self.estab.atualizar(res)
@@ -391,6 +390,17 @@ class Pipeline:
                     man_invalida_por="+".join(sorted({c["motivo"].split(" ")[0] for c in man["candidatas"]
                                                       if not c["valida"]})) if man.get("ativo") else None,
                     alertas=" | ".join(a for _, a in seg.get("alertas", [])))
+
+
+def ttc_minimo(res):
+    """O menor TTC de quem vem na nossa faixa: um carro que passa na faixa ao lado também chega a 0 s,
+    mas não colide. Sem a análise de segurança não há faixas, e contam todos."""
+    ttcs = []
+    for g in ("veic", "duas_rodas"):
+        gr = res[g]
+        faixas = gr.get("faixa") or ["ego"] * len(gr["bb"])
+        ttcs += [v for v, f in zip(gr.get("ttc") or [], faixas) if f == "ego" and v is not None]
+    return min(ttcs, default=float("inf"))
 
 
 def _ler_rota(caminho, log=print):

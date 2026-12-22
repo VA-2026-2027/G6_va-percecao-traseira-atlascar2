@@ -15,34 +15,11 @@ import math
 import cv2
 import numpy as np
 
-from .desenho import P_AMBAR, P_BRANCO, P_CINZA, P_TEXTO2, P_VERMELHO, UA_VERDE, _fonte
+from . import textos
+from .desenho import P_AMBAR, P_BRANCO, P_CINZA, P_TEXTO2, P_VERMELHO, UA_VERDE, _fonte, cartao, colar
 
 COR_NIVEL = {"livre": (90, 90, 90), "verde": UA_VERDE, "amarelo": P_AMBAR, "vermelho": P_VERMELHO}
 COR_EVENTO = {"perigo": P_VERMELHO, "atencao": P_AMBAR}
-
-
-def _cartao(pw, ph, k, titulo):
-    from PIL import Image, ImageDraw
-    tela = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
-    d = ImageDraw.Draw(tela)
-    d.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=int(12 * k), fill=(12, 12, 12, 245),
-                        outline=(255, 255, 255, 30))
-    d.rounded_rectangle([pw - int(4 * k) - 1, 0, pw - 1, ph - 1], radius=int(2 * k),
-                        fill=UA_VERDE + (255,))
-    d.text((int(12 * k), int(10 * k)), titulo, font=_fonte(int(11 * k), True), fill=UA_VERDE)
-    return tela
-
-
-def _colar(img, tela, x0, y0):
-    H, W = img.shape[:2]
-    x1, y1 = min(W, x0 + tela.width), min(H, y0 + tela.height)
-    if x1 <= x0 or y1 <= y0:
-        return
-    rgba = np.asarray(tela)[: y1 - y0, : x1 - x0].astype(np.float32)
-    a = rgba[:, :, 3:4] / 255.0
-    roi = img[y0:y1, x0:x1].astype(np.float32)
-    roi[:] = roi * (1 - a) + rgba[:, :, 2::-1] * a
-    img[y0:y1, x0:x1] = roi.astype(np.uint8)
 
 
 # ================================ minimapa ================================
@@ -55,7 +32,7 @@ def minimapa(img, nav, e, janela=160.0):
     H, W = img.shape[:2]
     k = max(e, 0.72)
     pw, ph = int(230 * k), int(210 * k)
-    tela = _cartao(pw, ph, k, "PERCURSO (GNSS)")
+    tela = cartao(pw, ph, k, "PERCURSO (GNSS)", lado="dir")
     d = ImageDraw.Draw(tela)
     pad, topo = int(12 * k), int(30 * k)
     ax0, ax1, ay0, ay1 = pad, pw - pad - int(4 * k), topo, ph - int(26 * k)
@@ -111,11 +88,10 @@ def minimapa(img, nav, e, janela=160.0):
     d.text((ax0 + barra + int(5 * k), yb), "50 m", font=f_pq, fill=P_TEXTO2, anchor="lm")
     comp = nav.get("comprimento")
     if comp is not None:
-        txt = f"{comp / 1000:.2f} km" if comp >= 1000 else f"{comp:.0f} m"
+        txt = textos.distancia(comp)
         nev = len(tr.eventos[: nav.get("n_ev", None)])
-        d.text((ax1, yb), f"{txt} · {nev} avisos", font=f_pq, fill=P_TEXTO2, anchor="rm")
-    _colar(img, tela, W - pw - int(12 * k), H - ph - int(12 * k))
-    return W - pw - int(12 * k), H - ph - int(12 * k), W, H
+        d.text((ax1, yb), f"{txt} · {nev} aviso{'' if nev == 1 else 's'}", font=f_pq, fill=P_TEXTO2, anchor="rm")
+    return colar(img, tela, W - pw - int(12 * k), H - ph - int(12 * k))
 
 
 # ================================ estacionamento ================================
@@ -127,7 +103,7 @@ def estacionamento(img, est, e):
     H, W = img.shape[:2]
     k = max(e, 0.72)
     pw, ph = int(230 * k), int(352 * k)
-    tela = _cartao(pw, ph, k, "ESTACIONAMENTO")
+    tela = cartao(pw, ph, k, "ESTACIONAMENTO", lado="dir")
     d = ImageDraw.Draw(tela)
     pad = int(12 * k)
     larg, xb = est["largura"], est["x_para_choques"]
@@ -190,13 +166,13 @@ def estacionamento(img, est, e):
     if nivel == "vermelho":
         txt = "PARE"
     elif dmin is not None:
-        txt = f"{dmin:.1f} m"
+        txt = f"{textos.num(dmin)} m"
     else:
         txt = "livre"
     d.text((pad + int(4 * k), y), txt, font=f_big, fill=cor)
     det = []
     if dt is not None:
-        det.append(("~" if est.get("toque_estimado") else "") + f"toca a {dt:.1f} m")
+        det.append(("~" if est.get("toque_estimado") else "") + f"toca a {textos.num(dt)} m")
     dirc = est.get("direcao")
     if dirc is not None and abs(math.degrees(dirc)) > 1.0:
         det.append(f"volante {'esq' if dirc > 0 else 'dir'} {abs(math.degrees(dirc)):.0f}°")
@@ -218,10 +194,9 @@ def estacionamento(img, est, e):
             r = (8 + 6 * i) * k
             d.arc([xs + 10 * k - r, ys - r, xs + 10 * k + r, ys + r], -45, 45, fill=cor,
                   width=max(1, int(2 * k)))
-    _colar(img, tela, W - pw - int(12 * k), int(12 * k))
     if nivel == "vermelho":
         cv2.rectangle(img, (0, 0), (W - 1, H - 1), (50, 50, 240), max(4, int(6 * e)))
-    return W - pw - int(12 * k), int(12 * k), W, int(12 * k) + ph
+    return colar(img, tela, W - pw - int(12 * k), int(12 * k))
 
 
 def guias_dinamicas(img, est, g, f, camara_xy):

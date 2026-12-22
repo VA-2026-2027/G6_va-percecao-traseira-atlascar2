@@ -16,10 +16,14 @@ import re
 import numpy as np
 
 from .localizacao import de_en
+from .textos import distancia, duracao, frase
 
-# os avisos vão sem acentos nas mensagens ROS; no mapa leem-se com eles
-ACENTOS = {"veiculo": "veículo", "atras": "atrás", "angulo": "ângulo", "peao": "peão", "colisao": "colisão"}
 COR = {"perigo": "#e8492a", "atencao": "#f3b21b"}
+
+
+def _n_avisos(tr):
+    n = len(tr.eventos)
+    return f"{n} aviso" + ("" if n == 1 else "s")
 
 
 def _latlon(tr):
@@ -36,13 +40,13 @@ def exportar(tr, pasta, nome="mapa_volta", t0=None):
     ll = _latlon(tr)
     t0 = tr.tempos[0] if t0 is None else t0
     eventos = [dict(lat=ev["lat"], lon=ev["lon"], cor=COR.get(ev["nivel"], "#f3b21b"),
-                    txt=f"{ev['t'] - t0:.0f} s · {html.escape(ev['texto'])}") for ev in tr.eventos]
+                    txt=f"{ev['t'] - t0:.0f} s · {html.escape(frase(ev['texto']))}") for ev in tr.eventos]
     comp = tr.comprimento()
     dur = float(tr.tempos[-1] - tr.tempos[0])
     pagina = _HTML.replace("__PERCURSO__", json.dumps(ll.round(7).tolist())) \
-        .replace("__EVENTOS__", json.dumps(eventos)) \
+        .replace("__EVENTOS__", json.dumps(eventos, ensure_ascii=False)) \
         .replace("__RESUMO__", html.escape(
-            f"{comp / 1000:.2f} km · {dur / 60:.1f} min · {len(tr.eventos)} avisos"))
+            f"{distancia(comp)} · {duracao(dur)} · {_n_avisos(tr)}"))
     fich_html = os.path.join(pasta, nome + ".html")
     with open(fich_html, "w", encoding="utf-8") as f:
         f.write(pagina)
@@ -67,7 +71,7 @@ def exportar(tr, pasta, nome="mapa_volta", t0=None):
         ax.set_aspect("equal")
         ax.set_xlabel("Este (m)")
         ax.set_ylabel("Norte (m)")
-        ax.set_title(f"Volta: {comp / 1000:.2f} km, {dur / 60:.1f} min, {len(tr.eventos)} avisos")
+        ax.set_title(f"Volta: {distancia(comp)}, {duracao(dur)}, {_n_avisos(tr)}")
         ax.grid(alpha=0.3)
         ax.legend(loc="best", fontsize=8)
         fig.tight_layout()
@@ -136,8 +140,8 @@ def quadro(tr, w=1280, h=720):
     d.text((x, y), "MAPA DA VOLTA", font=f(22, True), fill=UA_VERDE)
     y += 54 * k
     comp, dur = tr.comprimento(), int(round(tr.tempos[-1] - tr.tempos[0]))
-    for valor, leg in ((f"{comp / 1000:.2f} km".replace(".", ",") if comp >= 1000 else f"{comp:.0f} m", "percorridos"),
-                       (f"{dur // 60} min {dur % 60:02d} s", "com posição GNSS"),
+    for valor, leg in ((distancia(comp), "percorridos"),
+                       (duracao(dur), "com posição GNSS"),
                        (str(len(tr.eventos)), "avisos")):
         d.text((x, y), valor, font=f(28, True), fill=P_BRANCO)
         d.text((x, y + 37 * k), leg, font=f(14), fill=P_TEXTO2)
@@ -150,10 +154,7 @@ def quadro(tr, w=1280, h=720):
         y += 28 * k
     tipos = collections.Counter()
     for ev in tr.eventos:
-        txt = re.split(r"\s+A\s+[\d.,]|\s+TTC|\s*\(<", ev["texto"])[0].lower()
-        for a, b in ACENTOS.items():
-            txt = re.sub(rf"\b{a}\b", b, txt)
-        tipos[txt.capitalize()] += 1
+        tipos[frase(re.split(r"\s+A\s+[\d.,]|\s+TTC|\s*\(<", ev["texto"])[0])] += 1
     y += 16 * k
     for txt, n in tipos.most_common(6):
         if y > H - 30 * k:

@@ -273,26 +273,26 @@ estacionamento (512–540 s). Processada fora de linha, imagem a imagem, com o Y
 |---|---|---|
 | Erro mediano da distância da câmara (contra o LiDAR, carros inteiros) | 24 % | 11 % |
 | Velocidade estimada pela câmara / velocidade do INS | 0,91 | 0,98 |
-| Avisos de ângulo morto (sem o troço 225–440 s) | 95 s | 7 s |
-| Avisos de veículo atrás (sem o troço 225–440 s) | 27 s | 2 s |
+| Avisos de ângulo morto (sem o troço 225–440 s) | 95 s | 0,4 s |
+| Avisos de veículo atrás (sem o troço 225–440 s) | 27 s | 0 s |
 
 "Antes": nas distâncias, a posição da câmara usada até então (x −0,50, y 0, z 1,45 m, sem rotação); no
 resto, uma primeira estimativa da rotação, com a mesma navegação e sem as correções abaixo.
 - **O que mudou:** a pose medida da câmara e do Velodyne, a caixa do YOLO em vez da do seguidor, a distância
-  pelos pontos do LiDAR dentro da caixa e o ângulo morto só com quem acompanha ou se aproxima. Os avisos
-  retirados eram carros estacionados.
+  pelos pontos do LiDAR dentro da caixa e os avisos só com quem acompanha ou se aproxima. Os avisos
+  retirados eram carros estacionados; os 17 que ficam, vistos um a um numa imagem a meio, são reais.
 - **Seguidor:** o carro que veio atrás entre os 260 e os 403 s é seguido, também parado nos semáforos.
 - **Estacionamento:** o assistente ligou-se nas três marchas-atrás (saída do edifício, inversão aos 430 s e
   lugar aos 512 s) e só aí. No lugar, restos de chão davam um falso "obstáculo a 0,9 m"; já não dão.
-- **Passadeiras, guias de abrandamento e linhas de paragem**, vistas uma a uma (as que duram mais de 3 imagens)
-  nos troços da volta que as têm, cerca de metade da gravação: as 37 passadeiras detetadas são reais, incluindo
-  as das lombas a contraluz (83, 100 e 113 s); das 23 linhas de paragem, 22. As guias dos 321 s já não passam por
-  passadeira; um lancil dá um falso aviso de guias durante 4 imagens (65 s).
+- **Passadeiras, guias de abrandamento e linhas de paragem**, vistas uma a uma em toda a volta (as que duram mais
+  de 3 imagens; a mesma passadeira pode contar mais de uma vez): as 48 deteções de passadeira são reais, incluindo
+  as das lombas a contraluz (83, 100 e 113 s) e as meio apagadas pelo reflexo (53, 419 e 609 s); das 25 de linhas
+  de paragem, 24 são reais e uma é duvidosa (441 s). As guias dos 322 s estão certas; um lancil passa por guias
+  durante 4 imagens (65 s).
 - **Sinais**, em 83 passagens anotadas à mão: 37 com o nome certo, 14 errado e 32 só com a categoria
   (antes 37, 34 e 12).
-- **O que ainda falha:** cerca de 5 s de aviso de ângulo morto com carros estacionados (474 s e 561–572 s) e,
-  dentro da oficina, um objeto que o LiDAR toma por peão (644 s): às escuras a câmara não o desmente. Parado em
-  cima de uma passadeira, as barras ainda podem passar por linhas da faixa (463 s).
+- **O que ainda falha:** as linhas de paragem ao lado das passadeiras apagadas pelo reflexo (53, 419 e 609 s) não
+  são detetadas, e uma junta do asfalto passa por linha da faixa (463 s).
 - **O que faltou na gravação:** `/encoder/*` e `/can/*` sem mensagens (logo, sem ESKF nem volante), o LiDAR parou
   86 s (72–157 s) e a perceção não arrancou, por um argumento vazio no `compose.yaml`, já corrigido. A posição só
   existe a partir dos 52 s: o percurso começou dentro de um edifício.
@@ -338,8 +338,12 @@ sensores.
 ### Correr com os três grupos
 
 ```bash
-# no carro: câmara + GNSS, CAN e encoder + LiDAR, tudo num só bag em data/
+# no carro, antes de sair: estão todos os sensores a enviar? (esperar por "TUDO OK"; Ctrl+C para sair)
+docker compose --profile sensor --profile gnss --profile lidar --profile verificar up
+# câmara + GNSS, CAN e encoder + LiDAR, tudo num só bag em data/
 docker compose --profile sensor --profile gnss --profile lidar --profile gravar up
+# logo a seguir à volta: o bag ficou completo?
+python tools/verificar_gravacao.py data/g06_atlascar2_<data>_<hora>_<percurso>
 # depois, a partir do bag (a perceção do G6 refaz-se; o G7 e o G04 vêm do bag)
 BAG=g06_atlascar2_<data>_<hora>_<percurso> docker compose --profile reproduzir up
 ```
@@ -348,6 +352,12 @@ BAG=g06_atlascar2_<data>_<hora>_<percurso> docker compose --profile reproduzir u
   `/g06/*` (sem a imagem anotada) e as TF. Do LiDAR guarda só os pacotes do sensor
   (`/velodyne_packets`, ~3 GB por hora): a nuvem (~23 GB por hora) e os `/g04/*` refazem-se deles.
   Ao reproduzir, o `velodyne_nuvem` e o G04 arrancam com o perfil `reproduzir`.
+- **Vigia dos sensores** (serviço `sensores`, com os perfis `verificar` e `gravar`): escreve no terminal
+  quando um sensor não envia nada, se cala ou vem devagar demais, com o que verificar, e quando volta; de
+  5 em 5 s, uma linha com todos. Publica o mesmo em `/g06/sensores/aviso` e `/g06/sensores/estado`, que ficam
+  no bag. Os esperados estão em `SENSORES`, no `.env`: tirar os que não vão ligados. No bag de
+  21/12, `tools/verificar_gravacao.py` aponta em 4 s o CAN, o encoder e a perceção sem mensagens e o LiDAR
+  parado dos 72 aos 157 s. O limite do encoder (30 s) e o do CAN são provisórios, por falta de gravação.
 - A ligação aos sensores está no `.env`: `OEM7_*` (recetor), `CAN_*` (CAN e ângulo de direção,
   calibrados pelo G7), `ENCODER_*`, `VELODYNE_IP` e `ROTA`.
 - Num bag só com os sensores do G7 (sem `/localizacao/*`), o ESKF corre ao lado:
@@ -387,6 +397,17 @@ BAG=<pasta_em_data> docker compose --profile reproduzir up  # com um bag gravado
   lado (cor | profundidade) também `METADE_SIM=esquerda`.
 - **GPU NVIDIA:** `docker compose -f compose.yaml -f compose.gpu.yaml ...`; sem GPU, no `.env`,
   `MODELO=modelos/yolo11n.pt` e `IMGSZ=640`.
+- **YOLO em TensorRT** (opcional, só GPU NVIDIA; ganho em [Escolha do modelo](#escolha-do-modelo)): pôr
+  `TENSORRT=1` no `.env`, construir a imagem e compilar o modelo, uma vez em cada computador:
+
+  ```bash
+  docker compose build
+  docker compose -f compose.yaml -f compose.gpu.yaml run --rm percecao \
+    python3 -m percecao.acelerar /ws/projeto/modelos/yolo11m.pt --saida /data/tensorrt
+  ```
+
+  Depois, no `.env`, `MODELO=/data/tensorrt/yolo11m.engine` e `IMGSZ=1280`. Se o ficheiro não servir (outra
+  placa, outro tamanho de imagem), o nó avisa e usa o `.pt`.
 - **Windows** (PowerShell): `$env:COMPOSE_FILE = "compose.windows.yaml"` antes dos comandos.
 - **Valores ao vivo:** `docker compose exec percecao bash` e `ros2 topic echo /g06/percecao/seguranca`.
 - **Desenvolvimento:** VS Code com *Dev Containers* (`.devcontainer/`), `colcon build --symlink-install`.
@@ -411,9 +432,9 @@ Converter a profundidade de um bag em nuvens de pontos:
 | Gravação (em `data/`) | Data | Conteúdo |
 |---|---|---|
 | `passeio_20261120_091854/` | 20/11/2026 | **volta real com o ATLASCAR2**: 23 min, 41 804 imagens a 30 fps, cor e profundidade lado a lado (1280×480), e `telemetria.csv` (instante de cada imagem). Gravada por engano em vídeo AVI, e não em bag |
-| `g06_camtras_20261120_091854_volta/` | 20/11/2026 | a mesma volta convertida num bag ROS 2 em MCAP (cerca de 3 GB): imagem a cores comprimida (640×480, 30 fps), `camera_info` e `/tf_static` |
+| `bags_ros2/g06_camtras_20261120_091854_volta/` | 20/11/2026 | a mesma volta convertida num bag ROS 2 em MCAP (cerca de 3 GB): imagem a cores comprimida (640×480, 30 fps), `camera_info` e `/tf_static` |
 | `bags_ros2/g06_atlascar2_20261221_112741_percurso1/` | 21/12/2026 | **volta com os três sensores**: 11 min, 9 894 imagens a 15 fps (1280×720), pacotes do Velodyne e NovAtel; encoder e CAN sem mensagens. Há outra de 18 s (`…112651…`) |
-| `g02_camtras_20261104_*_percurso1/` | 04/11/2026 | bags MCAP de teste do sistema de aquisição |
+| `bags_ros2/g02_camtras_20261104_*_percurso1/` | 04/11/2026 | bags MCAP de teste do sistema de aquisição |
 | `passeio_20261104_160353/` | 04/11/2026 | vídeo de teste lado a lado (10 s) |
 | `videos_teste/` | — | vídeos de câmaras traseiras usados no desenvolvimento |
 
@@ -423,10 +444,10 @@ A volta de 20/11 foi convertida para bag com `tools/video_para_mcap.py`, que nã
 imagem a cores do AVI passa a `sensor_msgs/CompressedImage` em `/atlascar2/camera_tras/image_raw/compressed`,
 com o instante da `telemetria.csv`, mais a `camera_info` (campo de visão de 66°) e o `/tf_static` com a pose do
 `.env`. Os tipos das mensagens e o QoS vêm de um bag gravado no carro (`tools/ros2_esquemas.json`) e a pasta
-leva o `metadata.yaml`, por isso reproduz-se com `BAG=g06_camtras_20261120_091854_volta` e o perfil `reproduzir`:
+leva o `metadata.yaml`, por isso reproduz-se com `BAG=bags_ros2/g06_camtras_20261120_091854_volta` e o perfil `reproduzir`:
 
 ```bash
-python tools/video_para_mcap.py data/passeio_20261120_091854/viagem_lado_a_lado.avi \n    --telemetria data/passeio_20261120_091854/telemetria.csv \n    --saida data/g06_camtras_20261120_091854_volta --metade esquerda
+python tools/video_para_mcap.py data/passeio_20261120_091854/viagem_lado_a_lado.avi \n    --telemetria data/passeio_20261120_091854/telemetria.csv \n    --saida data/bags_ros2/g06_camtras_20261120_091854_volta --metade esquerda
 ```
 
 ## Resultados
@@ -509,6 +530,23 @@ altura, IoU ≥ 0,5). Mede a concordância com esse modelo, não uma anotação 
 
 As discordâncias concentram-se nas filas de carros estacionados, tapados uns pelos outros.
 
+### Escolha do modelo
+
+Medido na volta de 21/12, a 1280 px, num portátil com RTX 5060:
+
+| Modelo | Tempo por imagem | Resultado na volta |
+|---|---|---|
+| YOLO11m (o usado) | 23,5 ms | 17 avisos, todos reais |
+| YOLO26m | 24,6 ms | os mesmos 17 avisos |
+| YOLO11m em TensorRT, 16 bits | 7,7 ms | os mesmos 17 avisos |
+
+- **YOLO26m:** não trocámos. Em 326 imagens, os dois concordam em 1936 objetos. Dos casos em que só um deteta,
+  julgámos 60 de cada sem ver qual era: 34 certos em ambos. O YOLO26m dá menos falsos (3 contra 10), mas
+  junta mais vezes vários carros numa caixa (23 contra 15).
+- **TensorRT:** é a mesma rede compilada para a placa. Em 120 imagens, 1093 de 1096 objetos iguais. A análise
+  completa passa de 71 para 55 ms por imagem (14 para 18 imagens/s): acima das 15 da câmara. A instalação dentro do Docker ainda
+  não foi testada no carro.
+
 ### Sinais (modelos treinados pelo grupo)
 
 | Modelo | Resultado |
@@ -582,8 +620,11 @@ montagens anteriores.
   menos 1,2 m. As barras das passadeiras e linhas de paragem saem da procura.
 - **Passadeiras, guias de abrandamento e linhas de paragem:** confirmadas em 3 das últimas 5 imagens. As barras
   são procuradas pelo contraste com o chão ao lado, e não por um limiar para a imagem toda, que falhava nas
-  lombas a contraluz. Passadeira: três ou mais barras paralelas com espaçamento regular; guias: barras
-  transversais aos pares, quase coladas; linha de paragem: uma barra só, até 12 m e em marcha à frente.
+  lombas a contraluz. Passadeira: três ou mais barras paralelas com espaçamento regular; com só duas certas, as
+  outras são procuradas onde a passadeira as teria (barras gastas ou apagadas pelo reflexo). Guias: barras
+  transversais aos pares, quase coladas; linha de paragem: uma barra só, até 12 m e em marcha à frente. Uma
+  barra com chão muito mais claro do lado de lá é um lancil e não conta. Com uma passadeira a menos de 9 m não
+  nascem linhas da faixa novas.
 - **No tempo:** cada linha é procurada perto de onde estava; uma posição muito diferente só é aceite
   se se repetir em 5 imagens (mudança de faixa real). O tipo só muda quando o outro ocupa 70 % das
   últimas 15 imagens; uma linha confirmada esbate-se quando deixa de ser vista.
@@ -638,7 +679,10 @@ colisão:
 **Perigo** com TTC ≤ 1 s em três atualizações seguidas (cinco se o LiDAR não confirmar o objeto), e só sai
 com TTC > 1,5 s (não pisca). Os avisos de atenção só aparecem se durarem 0,3 s; os de perigo não esperam.
 Um veículo que só o LiDAR vê conta como obstáculo, mas só como seguidor ou no ângulo morto se a câmara o
-viu a andar há menos de 2 s, ou se a imagem estiver escura. As distâncias são ao para-choques. Para
+viu a andar há menos de 2 s, ou se a imagem estiver escura. Um carro cortado pela borda da imagem parece
+acompanhar-nos mesmo que esteja estacionado: vale o movimento medido enquanto se via inteiro. Ao longe, na
+nossa faixa, um veículo novo só conta depois de andarmos 8 m com ele lá. Um peão que fica para trás também
+não dá aviso. As distâncias são ao para-choques. Para
 mudar de faixa, um veículo ao lado com TTC ≤ 4 s já torna a manobra insegura. A distância mínima ao
 veículo de trás é a regra dos 2 segundos com a velocidade dele (pelo menos 3 m); sem velocidade
 nenhuma, 10 m. Sem GPU: `yolo11n.pt` a 640 px.
@@ -671,11 +715,12 @@ O mesmo núcleo corre sem ROS nem Docker (Windows ou Linux, Python 3.12) para an
 vídeo, pasta de imagens ou bag MCAP.
 
 - **Janela:** `python -m percecao.gui` (ou o atalho criado com `python tools/criar_atalho.py`).
-- **`main.py`:** escolher `FONTE` no bloco de configuração e executar.
+- **`main.py`:** escolher `FONTE` no bloco de configuração e executar, ou `python main.py [gravação]`.
 - **Linha de comandos:** `python -m percecao data/<bag ou vídeo>` (`--help` para as opções).
 
 Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linhas.csv`,
-`seguranca.csv`, gráficos e, se pedido, o vídeo anotado. No leitor: **espaço** reproduzir/pausa,
+`seguranca.csv`, gráficos e, se pedido, o vídeo anotado. No leitor, a barra do tempo marca os avisos e um
+clique salta para esse instante; **espaço** reproduzir/pausa,
 **A/D** recuar/avançar, **+/−** velocidade, **G** guias de estacionamento, **V** vista de topo,
 **Q** sair. Dependências em `requirements.txt` (`pip install ".[app]"`).
 
@@ -685,20 +730,20 @@ Cada análise fica em `resultados/<gravação>_<data>/`: `deteccoes.csv`, `linha
 |---|---|
 | `Dockerfile`, `compose*.yaml`, `.env` | imagem e serviços (estrutura do modelo da Aula 10) |
 | `Dockerfile.rgbd` | imagem do driver de profundidade da Orbbec |
-| `src/va_g06/` | nós `percecao`, `visualizador`, `reacao`, `camara_simulada`; launch; URDF da câmara e URDF comum do carro (`urdf/atlascar2.urdf.xacro`, com as malhas do G04); `config/` |
+| `src/va_g06/` | nós `percecao`, `visualizador`, `reacao`, `sensores`, `camara_simulada`; launch; URDF da câmara e URDF comum do carro (`urdf/atlascar2.urdf.xacro`, com as malhas do G04); `config/` |
 | `src/va_percecao_msgs/` | mensagens do grupo (`Agentes`, `Pavimento`, `EstadoSeguranca`, `Acao`, `Estacionamento`, `Manobras`, …) |
 | `src/va_planeamento/` | grelha local e A* comuns a todos os grupos (sem alterações) |
 | `src/va_g07/`, `docker/g07/` | do **G7** (GNSS/INS, CAN, encoder, ESKF 3D, rota): pacote e scripts dos sensores |
 | `src/lidar_traseiro/` | do **G04** (Velodyne VLP-16): segmentação do solo e classificação de objetos |
-| `percecao/` | núcleo de processamento e aplicação fora de linha; parte 2 em `fusao_lidar.py`, `estacionamento.py`, `manobras.py`, `localizacao.py`, `mapa.py` e `desenho_nav.py`; o G04 sem ROS em `lidar_g04.py` e `velodyne.py` (pacotes do VLP-16); a pose dos sensores em cada gravação em `montagem.py` e o relógio da câmara em `sincronizacao.py` |
+| `percecao/` | núcleo de processamento e aplicação fora de linha; parte 2 em `fusao_lidar.py`, `estacionamento.py`, `manobras.py`, `localizacao.py`, `mapa.py` e `desenho_nav.py`; o G04 sem ROS em `lidar_g04.py` e `velodyne.py` (pacotes do VLP-16); a pose dos sensores em cada gravação em `montagem.py` e o relógio da câmara em `sincronizacao.py`; o aspeto da aplicação em `estilo.py`, `graficos.py` e `textos.py` |
 | `main.py` | ponto de entrada da aplicação fora de linha |
 | `modelos/` | modelos de sinais treinados pelo grupo (Git LFS); os YOLO base descarregam-se automaticamente |
 | `treino/` | treino dos modelos de sinais |
-| `tools/` | calibração da câmara e do Velodyne no carro (`calibrar_montagem.py`), resultados do G04 sem ROS num bag (`lidar_g04_offline.py`), conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
+| `tools/` | calibração da câmara e do Velodyne no carro (`calibrar_montagem.py`), verificação de um bag acabado de gravar (`verificar_gravacao.py`), resultados do G04 sem ROS num bag (`lidar_g04_offline.py`), conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
 | `va_datasets/` | desenhos dos sinais portugueses (com créditos) e métricas dos treinos; GTSRB, GTSDB e Argoverse descarregam-se com `treino/dados_sinais.py` e `tools/descarregar_argoverse.py` |
 | `entrega/` | documentos da Parte 1: plano de projeto, relatório e apresentação |
 | `docs/img/` | figuras do README |
-| `assets/` | ícone da aplicação fora de linha |
+| `assets/` | ícones da aplicação fora de linha |
 | `data/` | gravações (bags MCAP e vídeos) e a cache da aplicação; não vão para o GitHub ([Dados](#dados)) |
 | `resultados/` | uma pasta por análise da aplicação fora de linha (gerada, não vai para o GitHub) |
 | `.devcontainer/` | ambiente de desenvolvimento do VS Code na mesma imagem Docker |

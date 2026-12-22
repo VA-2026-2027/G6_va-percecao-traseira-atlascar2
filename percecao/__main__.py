@@ -5,7 +5,7 @@ Aplicação de processamento off-line, pela linha de comandos.
 
 <fonte> = vídeo (.mp4/.avi), pasta de imagens ou rosbag MCAP (pasta ou .mcap).
 Exemplos:
-  python -m percecao data/g02_camtras_20261104_160818_percurso1
+  python -m percecao data/bags_ros2/g02_camtras_20261104_160818_percurso1
   python -m percecao video.mp4 --modelo modelos/yolo11n.pt --imgsz 640 --max-frames 300
   python -m percecao video.mp4 --sem-player --gravar-video --vel-kmh 50
 """

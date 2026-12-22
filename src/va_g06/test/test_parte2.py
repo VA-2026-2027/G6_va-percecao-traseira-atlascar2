@@ -284,7 +284,7 @@ def test_mapa_da_volta(tmp_path):
             tr.evento(float(k), "perigo", "RISCO DE COLISAO TRASEIRA")
     fich = mapa.exportar(tr, str(tmp_path))
     html = open(fich[0], encoding="utf-8").read()
-    assert "RISCO DE COLISAO TRASEIRA" in html and "L.polyline" in html
+    assert "Risco de colisão traseira" in html and "L.polyline" in html
 
 
 # ------------------------------------------------------------------ rotação pela câmara
@@ -819,6 +819,73 @@ def test_angulo_morto_so_com_quem_acompanha_ou_se_aproxima():
     assert not _angulo_morto(-10.0, n=2)           # e logo que aparece, ainda sem movimento medido
 
 
+def _ao_lado(caixa_de, v=9.0, n=8):
+    """Avisos com um veículo na faixa ao lado; caixa_de(k) -> (caixa, distância medida)."""
+    seg = AnaliseSeguranca(linhas_params=LPAR)
+    avisos = []
+    for k in range(n):
+        bb, d = caixa_de(k)
+        res = {"veic": {"bb": [bb], "id": [1], "ttc": [None], "dist_lidar": [d], "lat_lidar": [3.0], "confirmado": [True]},
+               "duas_rodas": {"bb": []}, "peoes": {"bb": []}, "linhas": None, "ego": {"v": v, "fonte": "externa"}}
+        avisos += [a for _, a in seg.analisar((H, W), res, k / 15.0)["alertas"]]
+    return any("ANGULO MORTO" in a for a in avisos)
+
+
+def test_estacionado_cortado_pela_borda_nao_esta_no_angulo_morto():
+    # entra na imagem pela borda: o pedaço que se vê quase não se afasta, com o carro a 9 m/s
+    assert not _ao_lado(lambda k: ([0.0, 130.0, 60.0 + 12 * k, 200.0], 6.0 + 0.05 * k), n=12)
+    # mas quem lá fica depois de andarmos vários comprimentos de carro vem mesmo connosco
+    assert _ao_lado(lambda k: ([0.0, 130.0, 150.0, 200.0], 6.0), n=30)
+    # e quem foi medido inteiro e só depois chegou à borda (a ultrapassar) conta logo
+    assert _ao_lado(lambda k: ([40.0 if k < 12 else 0.0, 130.0, 150.0, 200.0], 7.5 - 0.05 * k), n=20)
+
+
+def test_peao_que_fica_para_tras_nao_e_perigo():
+    def corre(vrel, v):
+        seg = AnaliseSeguranca(linhas_params=LPAR)
+        o = dict(X=2.0, Y=0.0, classe="peao", id=1, vrel=vrel, ttc=float("inf"), dimensoes=[0.4, 0.4, 1.7])
+        res = {"veic": {"bb": []}, "duas_rodas": {"bb": []}, "peoes": {"bb": []}, "linhas": None,
+               "ego": {"v": v, "fonte": "externa"}, "lidar": {"so_lidar": [o]}}
+        return any("PEAO" in a for _, a in seg.analisar((H, W), res, 0.0)["alertas"])
+    assert not corre(-0.8, 0.8)                                  # o carro sai da oficina e afasta-se dele
+    assert corre(-0.8, 0.0) and corre(0.5, 0.8) and corre(None, 0.8) and corre(1.0, -1.0)
+
+
+def test_ttc_minimo_so_da_nossa_faixa():
+    from percecao.pipeline import ttc_minimo
+    veic = dict(bb=[0, 0, 0], ttc=[0.1, 4.0, None], faixa=["img_dir", "ego", "ego"])
+    assert ttc_minimo(dict(veic=veic, duas_rodas=dict(bb=[]))) == 4.0
+    assert ttc_minimo(dict(veic=dict(bb=[0], ttc=[2.0]), duas_rodas=dict(bb=[]))) == 2.0      # sem faixas
+
+
+def test_duas_linhas_juntas_de_mais_nao_sao_uma_faixa():
+    from percecao.linhas import PARAMS as PL, DetetorLinhas, chave_ipm, geometria
+    ch = chave_ipm(1280, 720, 222, dict(PL))
+    det, g = DetetorLinhas(), geometria(tuple(ch))[0]
+    c = lambda col, cob: dict(coef=[0.0, 0.0, col], rn_min=0.0, rn_max=1.0, tipo="continua", cobertura=cob)
+    for _ in range(8):
+        r = det._saida(ch, g, {"esq": c(100.0, 0.9), "dir": c(260.0, 0.8)}, [], 222)
+    assert r["n"] == 2
+    for _ in range(12):
+        r = det._saida(ch, g, {"esq": c(130.0, 0.9), "dir": c(150.0, 0.5)}, [], 222)
+    assert r["n"] == 1 and r["esq"] is not None
+
+
+def test_linhas_so_nao_nascem_com_a_passadeira_perto():
+    from percecao.linhas import PARAMS as PL, DetetorLinhas, chave_ipm, geometria
+    ch = chave_ipm(1280, 720, 222, dict(PL))
+    g = geometria(tuple(ch))[0]
+    linha = dict(coef=[0.0, 0.0, 100.0], rn_min=0.0, rn_max=1.0, tipo="continua", cobertura=0.9)
+
+    def nasce(dist):                                         # passadeira a esta distância da câmara
+        det, r1 = DetetorLinhas(), (g["x_far"] - dist) * (PL["bev_h"] - 1.0) / (g["x_far"] - g["x_near"])
+        det._marc_brutas = [("passadeira", r1 - 40, r1, 40, 240)]
+        for _ in range(8):
+            r = det._saida(ch, g, {"esq": linha, "dir": None}, [], 222)
+        return r["esq"] is not None
+    assert nasce(12.0) and not nasce(6.0)
+
+
 def test_rotacao_do_carro_pelo_rumo_do_g7():
     from percecao.pipeline import Pipeline
     p = Pipeline.__new__(Pipeline)
@@ -920,7 +987,7 @@ def test_rotulos_nao_ficam_por_baixo_dos_cartoes():
     cartao = (0, 0, 400, 300)
     img = np.zeros((720, 1280, 3), np.uint8)
     ocup = [cartao]
-    desenho._rotulos(img, [([50, 100, 60, 400], (0, 200, 0), "carro 1")], ocup, 1.0)
+    desenho._rotulos(img, [([50, 100, 60, 400], (0, 200, 0), "carro 1")], [], ocup, 1.0)
     r = ocup[-1]
     assert len(ocup) == 2 and r[1] >= cartao[3]            # passou para baixo da caixa
     assert not img[:300, :400].any()
@@ -1075,6 +1142,33 @@ def test_carro_a_sair_pela_borda_continua_na_faixa_ao_lado():
     assert set(faixas) == {"img_dir"}
 
 
+def _avisos_atras(passos, v):
+    """Avisos de "veículo atrás" com um só veículo na nossa faixa: passos = [(id, distância, caixa)]."""
+    from percecao.seguranca import AnaliseSeguranca
+    s, n = AnaliseSeguranca(linhas_params=LPAR), 0
+    for k, (oid, d, bb) in enumerate(passos):
+        res = {"veic": {"bb": [bb], "id": [oid], "ttc": [None], "dist_lidar": [d], "lat_lidar": [0.0]},
+               "duas_rodas": {"bb": []}, "peoes": {"bb": []}, "linhas": None,
+               "ego": {"v": v, "fonte": "externa"}}
+        n += any("VEICULO ATRAS" in a for _, a in s.analisar((H, W), res, k / 15.0)["alertas"])
+    return n
+
+
+def test_fila_de_estacionados_nao_e_veiculo_atras():
+    inteira, v = [W // 2 - 40, 200, 80, 60], 13.0
+    # o seguidor dá um número novo ao carro que está a ~24 m de cinco em cinco imagens
+    assert _avisos_atras([(k // 5, 23.0 + 0.8 * (k % 5), inteira) for k in range(60)], v) == 0
+    assert _avisos_atras([(7, 23.0, inteira)] * 60, v) > 30             # e quem vem mesmo atrás conta
+
+
+def test_estacionado_a_entrar_pela_borda_na_nossa_faixa():
+    v = 4.7                                                  # a caixa cresce e parece aproximar-se
+    d = [3.8] * 5 + [1.5 + 0.28 * k for k in range(25)]
+    assert _avisos_atras([(3, x, [0, 130, 60 + 9 * k, 350]) for k, x in enumerate(d)], v) == 0
+    # quem já se viu inteiro atrás de nós e depois toca na borda continua a contar
+    assert _avisos_atras([(3, 4.0, [200 if k < 20 else 0, 130, 300, 350]) for k in range(50)], v) > 35
+
+
 def _volta_pequena():
     tr = Trajeto()
     for k in range(200):
@@ -1093,3 +1187,101 @@ def test_quadro_do_mapa_da_volta():
     assert azul.sum() > 100                                  # o percurso está lá (BGR)
     assert mapa.do_resultado([dict(nav=dict(trajeto=tr)), dict(nav=None)]) is tr
     assert mapa.do_resultado([dict(nav=None)]) is None and mapa.do_resultado([]) is None
+
+
+# ------------------------------------------------------------------ textos e resumo da aplicação
+def test_textos_para_ler_tem_acentos_e_virgula():
+    from percecao import textos
+    assert textos.frase("VEICULO ATRAS A 9.5 m (< 31 m)") == "Veículo atrás a 9,5 m (< 31 m)"
+    assert textos.frase("VEICULO NO ANGULO MORTO (DIREITA)") == "Veículo no ângulo morto (direita)"
+    marcs = [dict(tipo="guias"), dict(tipo="guias"), dict(tipo="passadeira")]
+    assert textos.marcacoes(marcs) == "2× guias de abrandamento, passadeira"
+    assert textos.relogio(83.4) == "1:23" and textos.duracao(3700) == "1 h 01 min"
+    assert textos.linhas(dict(n=1, dir=dict(tipo="continua"))) == "1 (dir: contínua)"
+
+
+def test_veiculos_diferentes_so_conta_os_seguidos_um_segundo():
+    from percecao.app import contar_diferentes
+    # o 1 vê-se sempre; de 5 em 5 imagens aparece um número novo, de relance
+    rs = [dict(veic=dict(id=[1, 100 + k // 5, -1, None]), duas_rodas=dict(id=[]), peoes={}) for k in range(60)]
+    assert contar_diferentes(rs, fps=15.0) == dict(veic=1, duas_rodas=0, peoes=0)
+
+
+def test_graficos_da_analise(tmp_path):
+    from percecao import graficos
+    st = [dict(frame=k, t=k / 15, nlinhas=2, nveic=k % 4, nduas=0, npeoes=1, nsinais=0, estado_dist="ok",
+               ttc_min=float("inf") if k % 2 else 4.0, dist_atras=None if k < 10 else 12.0) for k in range(1500)]
+    graficos.desenhar(st, False, 1.0, str(tmp_path))
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["graf_deteccoes.png", "graf_distancia.png", "graf_ttc.png"]
+    x, y = graficos._por_segundo(np.arange(1500) / 15, np.arange(1500.0))
+    assert len(x) == 100 and y[0] == 14                      # o máximo de cada segundo
+
+
+# ------------------------------------------------------------------ passadeiras gastas e lancis
+def _chao_zebra(contrastes, ppm=58, ppm_r=24):
+    """Vista de cima com barras de 0,5 m de 1 em 1 m; contrastes = níveis acima do asfalto."""
+    im = np.full((360, 280), 150, np.uint8)
+    for k, c in enumerate(contrastes):
+        im[200:270, 20 + k * ppm:20 + k * ppm + 29] = 150 + c
+    im[20:60, 240:270] = 255                                      # tinta de referência na imagem
+    return im, np.ones(im.shape, bool), 150.0, 255.0, float(ppm), float(ppm_r)
+
+
+def test_passadeira_com_barras_gastas():
+    from percecao.linhas import DetetorLinhas
+    z = lambda *c: len(DetetorLinhas._zebra(*_chao_zebra(c)))
+    assert z(100, 100, 100, 100) == 1
+    assert z(100, 100, 26, 26) == 1                               # duas certas, duas quase apagadas
+    assert z(100, 100, 0, 100) == 1                               # três certas, uma sumida
+    assert z(100, 100, 0, 0) == 0 and z(100, 0, 100, 0) == 0      # só duas barras: não chega
+
+
+def test_lancil_nao_e_linha_de_paragem():
+    from percecao.linhas import DetetorLinhas
+    d, val = DetetorLinhas(), np.ones((360, 280), bool)
+    marca = ("linha_paragem", 150, 160, 40, 240)
+    chao = np.full((360, 280), 100, np.float32)
+    d._bruto = (chao, chao)
+    assert not d._e_lancil(marca, val, 24.0)                      # estrada dos dois lados
+    chao[:150] = 160                                              # calçada do lado de lá
+    assert d._e_lancil(marca, val, 24.0)
+
+
+def test_tensorrt_so_quando_serve(monkeypatch, tmp_path):
+    """Sem o TensorRT, ou com um .engine feito para outro formato de imagem, usa-se o .pt."""
+    import importlib.util
+    import sys
+    import types
+
+    from percecao import acelerar
+    from percecao.acelerar import forma_rede
+    assert forma_rede(720, 1280, 1280) == (736, 1280) and forma_rede(480, 640, 1280) == (960, 1280)
+
+    class Falso:
+        names = {0: "person"}
+        predictor = types.SimpleNamespace(model=types.SimpleNamespace(imgsz=[736, 1280]))
+
+        def __init__(self, modelo, task=None):
+            self.modelo = str(modelo)
+
+        add_callback = predict = lambda *a, **k: None
+        track = lambda *a, **k: [types.SimpleNamespace(boxes=None)]
+
+    # o detetor carregado à parte, com um YOLO falso: não mexe no que os outros testes usam
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=Falso))
+    spec = importlib.util.spec_from_file_location(
+        "percecao.detecao_isolado", os.path.join(os.path.dirname(acelerar.__file__), "detecao.py"))
+    detecao = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(detecao)
+    (tmp_path / "m.pt").touch()
+    engine, avisos = str(tmp_path / "m.engine"), []
+    monkeypatch.setattr(detecao.importlib.util, "find_spec", lambda nome: None)
+    assert detecao.Detetor(engine, imgsz=1280, log=avisos.append).model.modelo.endswith("m.pt")
+    assert "AVISO" in avisos[0]
+    monkeypatch.setattr(detecao.importlib.util, "find_spec", lambda nome: True)
+    d = detecao.Detetor(engine, imgsz=1280, log=avisos.append)
+    d.detetar(np.zeros((720, 1280, 3), np.uint8))
+    assert d.model.modelo == engine                               # serve: fica
+    d = detecao.Detetor(engine, imgsz=1280, log=avisos.append)
+    d.detetar(np.zeros((480, 640, 3), np.uint8))
+    assert d.model.modelo.endswith("m.pt") and "1280x960" in avisos[-1]

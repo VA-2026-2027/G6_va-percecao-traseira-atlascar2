@@ -80,6 +80,9 @@ PARAMS = dict(
     # para trás: não é o seguidor nem está no ângulo morto (na volta de 21/12 dava "veículo atrás a
     # 1 m" numa rua vazia). Para o espaço livre atrás continua a contar
     memoria_marcha=2.0,     # s
+    # um veículo ao lado, cortado pela borda: quanto temos de andar, com ele sempre ali, para se saber que
+    # vem connosco (um estacionado já tinha ficado para trás)
+    avanco_ao_lado=8.0,     # m
     v_parado=1.5,           # m/s: |v_objeto| abaixo disto (+25 % de |v_carro|) = parado
     v_contrario=-2.0,       # m/s: v_objeto abaixo disto = sentido contrário
     traseira=True,          # câmara TRASEIRA (imagem espelhada). False p/ vídeos de câmara frontal
@@ -106,6 +109,9 @@ class AnaliseSeguranca:
         self._perigo = {}         # (grupo, id) -> nº de atualizações seguidas com TTC baixo
         self._em_perigo = set()   # objetos em perigo (histerese)
         self._faixa_ant = {}      # (grupo, id) -> (faixa, t)
+        self._mov_ant = {}        # (grupo, id) -> ((mov, vrel), t), medido com a caixa inteira
+        self._ao_lado = {}        # (grupo, id) -> (([(t, d)], avanço nosso), t), enquanto cortado pela borda
+        self._avanco = {}         # (grupo, id) -> (metros que andámos desde que o vemos, t)
         self._em_marcha = []      # [(t, X, Y)] dos veículos que a câmara viu a andar connosco
         self._larg = None         # largura da faixa medida (EMA), m
         self._avisos = {}         # tipo -> [desde, último instante, texto, mostrado] (_firmes)
@@ -175,10 +181,30 @@ class AnaliseSeguranca:
                     if borda and faixa == "ego" and ant and 0 <= t - ant[1] < 0.6 and ant[0] in ("img_esq", "img_dir"):
                         faixa = ant[0]
                     self._faixa_ant[(grupo, oid)] = (faixa, t)
-                vrel, dur = self._vel(grupo, oid, t, X, fonte)
+                # quanto andámos desde que o vemos: um estacionado fica esse tanto para trás
+                avanco, ta = self._avanco.get((grupo, oid), (0.0, t))
+                avanco += max(v_ego or 0.0, 0.0) * max(t - ta, 0.0)
+                if oid is not None and oid >= 0:
+                    self._avanco[(grupo, oid)] = (avanco, t)
+                # cortado pela borda, com o nosso carro a andar: o pedaço que se vê muda de imagem para
+                # imagem e "acompanha-nos", e um estacionado parecia vir connosco (_cortado). Na nossa
+                # faixa, só para quem nunca se viu inteiro: um seguidor colado continua a ser medido
+                if (borda and v_ego is not None and v_ego > 0.8
+                        and (faixa != "ego" or (grupo, oid) not in self._mov_ant)):
+                    mov, vrel = self._cortado((grupo, oid), t, X, v_ego)
+                    dur = 0.0
+                else:
+                    self._ao_lado.pop((grupo, oid), None)
+                    vrel, dur = self._vel(grupo, oid, t, X, fonte)
+                    mov = self._movimento(v_ego, vrel)
+                    if oid is not None and oid >= 0 and mov:
+                        self._mov_ant[(grupo, oid)] = ((mov, vrel), t)
+                    elif not mov:               # já longe demais para medir: há pouco estava parado
+                        ant = self._mov_ant.get((grupo, oid))
+                        if ant is not None and ant[0][0] == "parado" and 0 <= t - ant[1] < 2.0:
+                            mov = "parado"
                 if fonte == "camara":
                     X = self._suaviza_d(grupo, oid, t, X)
-                mov = self._movimento(v_ego, vrel)
                 ttc = self._ttc(grupo, ttc_caixa[i], X, vrel, dur, v_ego, mov, fonte, Y)
                 if vrel is None and _finito(ttc) and ttc > 0 and grupo != "peoes":
                     vrel = X / ttc          # pelo crescimento da caixa: não depende da escala
@@ -187,7 +213,7 @@ class AnaliseSeguranca:
                 gr["fonte_dist"][i] = fonte
                 objs.append(dict(grupo=grupo, i=i, d=X, lat=Y, faixa=faixa, vrel=vrel,
                                  ttc=ttc, cortada=cortada, id=oid, mov=mov, borda=borda,
-                                 fonte=fonte, confirmado=confirmado[i]))
+                                 fonte=fonte, confirmado=confirmado[i], avanco=avanco))
                 if grupo != "peoes" and mov == "segue":
                     self._em_marcha.append((t, X, Y))
         self._em_marcha = [a for a in self._em_marcha if 0 <= t - a[0] <= p["memoria_marcha"]]
@@ -299,6 +325,26 @@ class AnaliseSeguranca:
             return None, dur
         return -declive_robusto([a[0] - hist[0][0] for a in hist], [a[1] for a in hist]), dur
 
+    def _cortado(self, chave, t, d, v_ego):
+        """(movimento, velocidade de aproximação) de um veículo ao lado cortado pela borda: o que se
+        mediu enquanto a caixa esteve inteira (quem ultrapassa vem do meio da imagem) ou, se nunca
+        esteve, o declive da distância no último segundo, só depois de termos andado `avanco_ao_lado`
+        com ele sempre ali (o seguidor troca de número entre estacionados seguidos)."""
+        if chave[1] is None or chave[1] < 0:
+            return "", None
+        (hist, avanco), ta = self._ao_lado.get(chave, (([], 0.0), t))
+        avanco += v_ego * max(t - ta, 0.0)
+        hist = [a for a in hist if t - a[0] <= 1.0] + [(t, d)]
+        self._ao_lado[chave] = ((hist, avanco), t)
+        ant = self._mov_ant.get(chave)
+        if ant is not None and t - ant[1] < 1.0:
+            self._mov_ant[chave] = (ant[0], t)            # vale enquanto não se perder de vista
+            return ant[0]
+        if avanco >= self.p["avanco_ao_lado"] and len(hist) >= 4:
+            vrel = -declive_robusto([a[0] - hist[0][0] for a in hist], [a[1] for a in hist])
+            return self._movimento(v_ego, vrel), vrel
+        return "", None
+
     def _movimento(self, v_ego, vrel):
         """'parado' | 'contrario' | 'segue' | '' (sem a velocidade do carro ou do objeto)."""
         if v_ego is None or vrel is None:
@@ -349,7 +395,7 @@ class AnaliseSeguranca:
             del self._hist[k]
             self._perigo.pop(k[:2], None)
             self._em_perigo.discard(k[:2])
-        for guardado in (self._d, self._faixa_ant):
+        for guardado in (self._d, self._faixa_ant, self._mov_ant, self._ao_lado, self._avanco):
             for k in [k for k, (_, tk) in guardado.items() if t - tk > 5.0]:
                 del guardado[k]
 
@@ -382,12 +428,15 @@ class AnaliseSeguranca:
         # frente, um veículo ainda sem movimento conhecido e cortado pela borda lateral é um
         # estacionado (ou em sentido contrário) a ser ultrapassado: quem nos ultrapassa vem
         # do meio da imagem e já tem o movimento medido quando lá chega
-        a_andar = v_ego is not None and v_ego > 0.8
+        a_andar = v_ego is not None and v_ego > 0.5
         # Nas faixas ao lado, sem movimento medido só conta o que se está a aproximar: um carro
         # que aparece já perto, com o nosso a andar, veio da frente (está parado e fomos nós que
         # o passámos). E o que fica rapidamente para trás também não impede a mudança.
+        # Na nossa faixa, ao longe, espera-se por termos andado `avanco_ao_lado` com ele lá: numa fila
+        # de estacionados o seguidor vai dando números novos, e cada um parecia um veículo atrás.
         def a_passar(o):
-            if not a_andar or (o["faixa"] == "ego" and (o["mov"] or o["d"] > 15.0)):
+            if not a_andar or (o["faixa"] == "ego" and (
+                    o["mov"] or (o["d"] > 15.0 and o.get("avanco", np.inf) >= p["avanco_ao_lado"]))):
                 return False
             if o["mov"] == "":
                 return not (_finito(o["ttc"]) and o["ttc"] <= p["ttc_mudanca"])
@@ -451,8 +500,10 @@ class AnaliseSeguranca:
         corredor = [o for o in objs if abs(o["lat"]) < meia]
         folga = lambda o: max(0.0, o["d"] - p["para_choques"])      # do para-choques, não da câmara
         livre = min((folga(o) for o in corredor), default=None)
+        # um peão que fica para trás com o carro a andar para a frente não está em perigo
+        a_afastar = lambda o: a_andar and o["vrel"] is not None and o["vrel"] < -0.3
         peoes = [o for o in corredor if o["grupo"] in ("peoes", "lidar_peao") and folga(o) < p["dist_peao"]
-                 and not o.get("por_confirmar")]
+                 and not o.get("por_confirmar") and not a_afastar(o)]
         if peoes:
             alertas.insert(0, ("perigo", f"PEAO ATRAS A {min(folga(o) for o in peoes):.1f} m"))
         marcha_atras = v_ego is not None and v_ego < -0.3

@@ -234,28 +234,6 @@ class ReconhecedorSinais:
                 d["p"] = [(self._codigo_pt(int(i)), float(c)) for i, c in top(q)]
         return out
 
-    def classificar(self, recortes):
-        """Nome de cada recorte (ou None): GTSRB nos tipos que conhece, português nos
-        restantes (ver o topo do ficheiro)."""
-        if not recortes:
-            return []
-        out = [None] * len(recortes)
-        g = self.cls.predict(recortes, imgsz=64, verbose=False) if self.cls is not None else []
-        p = self.pt.predict(recortes, imgsz=64, verbose=False) if self.pt is not None else []
-        for k in range(len(recortes)):
-            if p:
-                cod = self._codigo_pt(int(p[k].probs.top1))
-                if cod not in COBERTOS_GTSRB and float(p[k].probs.top1conf) >= self.conf_pt:
-                    out[k] = self._nome_pt(cod)          # sinal que o GTSRB não conhece
-                    continue
-            if g and float(g[k].probs.top1conf) >= self.conf_cls:
-                gi = self._indice_gtsrb(int(g[k].probs.top1))
-                if self.pt is not None and gi in GTSRB_PARA_PT:
-                    out[k] = self._nome_pt(GTSRB_PARA_PT[gi])
-                else:
-                    out[k] = NOMES_PT[gi] if 0 <= gi < len(NOMES_PT) else None
-        return out
-
     def _codigo_pt(self, i):
         """pasta '012_C13-50__limite...' -> 'C13-50'."""
         pasta = str(self.pt.names[i])

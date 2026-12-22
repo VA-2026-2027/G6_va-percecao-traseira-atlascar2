@@ -19,7 +19,7 @@ QoS de cada tópico) estão em tools/ros2_esquemas.json, extraídos de um bag gr
 
   python tools/video_para_mcap.py data/passeio_20261120_091854/viagem_lado_a_lado.avi \\
       --telemetria data/passeio_20261120_091854/telemetria.csv \\
-      --saida data/g06_camtras_20261120_091854_volta --metade esquerda
+      --saida data/bags_ros2/g06_camtras_20261120_091854_volta --metade esquerda
 
 A profundidade gravada no AVI é só uma imagem colorida (sem os valores em mm) e não é incluída.
 """

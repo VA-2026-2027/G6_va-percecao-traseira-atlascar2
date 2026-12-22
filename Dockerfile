@@ -38,6 +38,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
 RUN pip3 install --no-cache-dir --break-system-packages torch torchvision --index-url ${TORCH_INDEX}
 
+# TensorRT (opcional, ~4 GB, só com GPU NVIDIA): YOLO cerca de 3x mais rápido. TENSORRT=1 no .env antes
+# do build; o modelo compila-se depois, uma vez, no próprio carro (ver percecao/acelerar.py).
+# <11: as versões 11 precisam de mais um pacote (modelopt) para usar 16 bits.
+ARG TENSORRT=0
+RUN if [ "${TENSORRT}" = "1" ]; then \
+        pip3 install --no-cache-dir --break-system-packages "tensorrt-cu12>=10.3,<11" onnx onnxslim "numpy<2"; fi
+
 # Núcleo do processamento (pacote Python 'percecao' — o mesmo da aplicação off-line).
 # numpy<2: as mensagens ROS 2 do Jazzy foram compiladas com numpy 1.x.
 # OpenCV "headless" (sem janelas) e <4.12, a última compatível com numpy 1.x.

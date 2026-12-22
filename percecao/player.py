@@ -2,9 +2,9 @@
 player.py — player interativo para rever o vídeo COM as deteções.
 
 Interface principal em Qt (PySide6): janela com tema escuro, barra de transporte
-(início / recuar / play-pausa / avançar / fim), barra de posição, seletor de
-velocidade e painel de estatísticas (V/P/S e TTC com cor de risco). Se o PySide6
-não estiver disponível, recai para um player simples em OpenCV.
+(início / recuar / play-pausa / avançar / fim), barra do tempo com os avisos marcados,
+seletor de velocidade e estado da imagem (contagens, pavimento, aviso ou TTC). O aspeto
+vem de estilo.py. Se o PySide6 não estiver disponível, recai para um player em OpenCV.
 
 Controlos (Qt e OpenCV):
   ESPAÇO play/pausa · A/D ou ←/→ recuar/avançar · +/- velocidade ·
@@ -15,7 +15,7 @@ Como as deteções já estão calculadas, recuar/saltar é instantâneo.
 """
 import time
 
-from . import desenho, mapa
+from . import desenho, mapa, textos
 
 
 def reproduzir(fonte, resultados, stats=None, fps=15.0, ttc_risco=1.0, estacionamento=False,
@@ -37,6 +37,8 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
     import numpy as np
     from PySide6 import QtCore, QtGui, QtWidgets
 
+    from . import estilo
+
     if not fps or fps <= 0:
         fps = 15.0
     n = len(resultados)
@@ -44,10 +46,59 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
+    marcas = _marcas_de_avisos(resultados)
+
+    class Barra(QtWidgets.QSlider):
+        """Barra do tempo: em cima, um traço onde houve avisos (âmbar) ou perigo (vermelho). Clicar
+        leva logo a esse sítio."""
+
+        def __init__(self):
+            super().__init__(QtCore.Qt.Horizontal)
+            self.setRange(0, max(n - 1, 1))
+            self.setMinimumHeight(30)
+            self.setFocusPolicy(QtCore.Qt.NoFocus)
+            self.setToolTip("Os traços por cima da barra são os avisos" if marcas else "")
+
+        def _x(self, k):
+            return 7 + (self.width() - 14) * k / max(n - 1, 1)
+
+        def paintEvent(self, e):
+            super().paintEvent(e)
+            p = QtGui.QPainter(self)
+            for nivel in ("atencao", "perigo"):                    # o perigo por cima
+                cor = QtGui.QColor(estilo.COR_NIVEL[nivel])
+                for a, b, nv in marcas:
+                    if nv == nivel:
+                        x = self._x(a)
+                        p.fillRect(QtCore.QRectF(x, 1, max(self._x(b) - x, 2.0), 5), cor)
+            p.end()
+
+        def mousePressEvent(self, e):
+            if e.button() == QtCore.Qt.LeftButton:
+                f = (e.position().x() - 7) / max(self.width() - 14, 1)
+                self.setValue(int(round(min(max(f, 0.0), 1.0) * (n - 1))))
+            super().mousePressEvent(e)
+
+    def transporte(nome, dica, slot, largo=False):
+        b = estilo.botao("", nome, "primario" if largo else "transporte", slot, dica)
+        b.setStyleSheet("padding: 0;")
+        b.setFixedSize(60 if largo else 42, 38)
+        b.setFocusPolicy(QtCore.Qt.NoFocus)
+        return b
+
+    def camada(txt, valor, slot):
+        c = QtWidgets.QCheckBox(txt)
+        c.setChecked(bool(valor))
+        c.setFocusPolicy(QtCore.Qt.NoFocus)
+        c.toggled.connect(slot)
+        return c
+
     class Player(QtWidgets.QWidget):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("Perceção — câmara traseira (ATLASCAR2)")
+            self.setObjectName("raiz")
+            self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+            self.setWindowTitle("Perceção Traseira — player")
             self.resize(1180, 820)
             self.k = 0
             self.playing = False
@@ -69,45 +120,44 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             self.lblTTC.setObjectName("ttc")
 
             # --- transporte ---
-            self.btIni = _botao("⏮", "Início (Home)", self.ir_inicio)
-            self.btRec = _botao("◀", "Recuar (A / ←)", lambda: self.passo(-1))
-            self.btPlay = _botao("▶", "Play / Pausa (Espaço)", self.play_pausa, largo=True)
-            self.btAva = _botao("▶", "Avançar (D / →)", lambda: self.passo(1))
-            self.btFim = _botao("⏭", "Fim (End)", self.ir_fim)
+            self.btIni = transporte("inicio", "Início (Home)", self.ir_inicio)
+            self.btRec = transporte("recuar", "Recuar uma imagem (A / ←)", lambda: self.passo(-1))
+            self.btPlay = transporte("play", "Reproduzir / pausa (Espaço)", self.play_pausa, largo=True)
+            self.btAva = transporte("avancar", "Avançar uma imagem (D / →)", lambda: self.passo(1))
+            self.btFim = transporte("fim", "Fim (End)", self.ir_fim)
 
             self.cboVel = QtWidgets.QComboBox()
-            self.cboVel.addItems(["0.25×", "0.5×", "1×", "2×", "4×"])
+            self.cboVel.addItems(["0,25×", "0,5×", "1×", "2×", "4×"])
+            self.cboVel.setToolTip("Velocidade (+ / −)")
+            self.cboVel.setFocusPolicy(QtCore.Qt.NoFocus)
             self.cboVel.setCurrentText("1×")
             self.cboVel.currentTextChanged.connect(self.mudar_vel)
 
-            self.slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-            self.slider.setRange(0, max(n - 1, 1))
+            self.slider = Barra()
             self.slider.valueChanged.connect(self.on_slider)
 
             self.lblPos = QtWidgets.QLabel("0 / 0")
             self.lblPos.setObjectName("pos")
 
             # --- camadas (liga/desliga) ---
-            self.chkGuias = _check("Guias estacionamento (G)", opc["estacionamento"], self._camadas)
-            self.chkVista = _check("Vista de cima (V)", opc["vista_cima"], self._camadas)
+            self.chkGuias = camada("Guias de estacionamento (G)", opc["estacionamento"], self._camadas)
+            self.chkVista = camada("Vista de cima (V)", opc["vista_cima"], self._camadas)
 
-            self.btMapa = _botao("🗺", "Mapa da volta (M)", self.ver_mapa)
+            self.btMapa = estilo.botao("Mapa da volta", "mapa", None, self.ver_mapa, "Mapa da volta (M)")
+            self.btMapa.setFocusPolicy(QtCore.Qt.NoFocus)
             self.btMapa.setVisible(traj is not None)
 
             # --- layout ---
             barra = QtWidgets.QHBoxLayout()
             for b in (self.btIni, self.btRec, self.btPlay, self.btAva, self.btFim):
                 barra.addWidget(b)
-            barra.addSpacing(8)
-            barra.addWidget(QtWidgets.QLabel("Veloc."))
             barra.addWidget(self.cboVel)
-            barra.addSpacing(12)
-            barra.addWidget(self.slider, 1)
-            barra.addWidget(self.lblPos)
             barra.addSpacing(8)
-            barra.addWidget(self.chkGuias)
-            barra.addWidget(self.chkVista)
-            barra.addWidget(self.btMapa)
+            barra.addWidget(self.lblPos)
+            barra.addStretch(1)
+            for c in (self.chkGuias, self.chkVista, self.btMapa):
+                barra.addWidget(c)
+                barra.addSpacing(6)
 
             estado = QtWidgets.QHBoxLayout()
             estado.addWidget(self.lblInfo)
@@ -115,13 +165,14 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
             estado.addWidget(self.lblTTC)
 
             lay = QtWidgets.QVBoxLayout(self)
-            lay.setContentsMargins(10, 10, 10, 10)
+            lay.setContentsMargins(14, 14, 14, 12)
             lay.setSpacing(8)
             lay.addWidget(self.lbl, 1)
             lay.addLayout(estado)
+            lay.addWidget(self.slider)
             lay.addLayout(barra)
 
-            self.setStyleSheet(_QSS)
+            self.setStyleSheet(estilo.QSS)
 
             self.timer = QtCore.QTimer(self)
             self.timer.timeout.connect(self._tick)
@@ -171,45 +222,31 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
 
         def _atualizar_info(self):
             r = resultados[self.k]
-            cont = {g: len((r.get(g) or {}).get("bb", []))
-                    for g in ("veic", "duas_rodas", "peoes", "sinais")}
+            cont = textos.contagens(r)
             lin = r.get("linhas") or {}
-            nl = lin.get("n", 0)
-            tps = [f"{s}: {(lin.get(k) or {}).get('tipo')}" for k, s in (("esq", "esq"), ("dir", "dir"))
-                   if lin.get(k)]
-            nl = f"{nl} ({', '.join(tps)})" if tps else nl
-            marcs = [{"guias": "guias de abrandamento"}.get(m["tipo"], m["tipo"].replace("_", " ")) for m in lin.get("marcacoes", [])]
-            extra = f"&nbsp;&nbsp; <b>Pavimento</b> {', '.join(marcs)}" if marcs else ""
-            self.lblInfo.setText(
-                f"<b>Linhas</b> {nl}{extra}&nbsp;&nbsp; "
-                f"<span style='color:#1ea0ff'>■</span> <b>Veículos</b> {cont['veic']}&nbsp;&nbsp; "
-                f"<span style='color:#ff8000'>■</span> <b>2 rodas</b> {cont['duas_rodas']}&nbsp;&nbsp; "
-                f"<span style='color:#ffe600'>■</span> <b>Peões</b> {cont['peoes']}&nbsp;&nbsp; "
-                f"<span style='color:#dc3cdc'>■</span> <b>Sinais</b> {cont['sinais']}")
-            seg = r.get("seg") or {}
-            alertas = seg.get("alertas", [])
-            t = None
-            if stats is not None and self.k < len(stats):
-                tt = stats[self.k].get("ttc_min", float("inf"))
-                if tt != float("inf"):
-                    t = tt
+            chao = textos.marcacoes(lin.get("marcacoes", []))
+            partes = [f"<b>Linhas</b> {textos.linhas(lin)}"] + ([f"<b>Pavimento</b> {chao}"] if chao else [])
+            partes += [f"<span style='color:{estilo.COR[g]}'>■</span> <b>{nome}</b> {cont[g]}" for g, nome in
+                       (("veic", "Veículos"), ("duas_rodas", "2 rodas"), ("peoes", "Peões"), ("sinais", "Sinais"))]
+            self.lblInfo.setText("&nbsp;&nbsp;&nbsp;".join(partes))
+            alertas = (r.get("seg") or {}).get("alertas", [])
+            t = stats[self.k].get("ttc_min", float("inf")) if stats is not None and self.k < len(stats) else float("inf")
             if alertas:
                 nivel, txt = alertas[0]
-                cor = "#ff4d4d" if nivel == "perigo" else "#ffaa00"
-                self.lblTTC.setText(f"⚠ {txt.capitalize()}")
-                self.lblTTC.setStyleSheet(f"color:{cor}; font-weight:700;")
-            elif t is not None:
-                self.lblTTC.setText(f"TTC {t:.1f}s")
-                self.lblTTC.setStyleSheet("color:#36d399; font-weight:700;")
+                txt, cor = "⚠ " + textos.frase(txt), estilo.COR_NIVEL.get(nivel, estilo.AMBAR)
+            elif t != float("inf"):
+                txt, cor = f"TTC {textos.num(t)} s", "#36d399"
             else:
-                self.lblTTC.setText("Sem riscos")
-                self.lblTTC.setStyleSheet("color:#7d8696;")
-            self.lblPos.setText(f"{self.k + 1} / {n}")
+                txt, cor = "Sem riscos", estilo.TEXTO2
+            self.lblTTC.setText(txt)
+            self.lblTTC.setStyleSheet(f"color:{cor}; font-weight:700;")
+            self.lblPos.setText(f"<b style='color:#ffffff'>{textos.relogio(self.k / fps)}</b> / "
+                                f"{textos.relogio((n - 1) / fps)}  ·  imagem {self.k + 1} de {n}")
 
         # ---- controlo ----
         def play_pausa(self):
             self.playing = not self.playing
-            self.btPlay.setText("⏸" if self.playing else "▶")
+            self.btPlay.setIcon(estilo.icone("pausa" if self.playing else "play", estilo.UA_PRETO))
             if self.playing:
                 if self.k >= n - 1:
                     self.k = 0
@@ -256,7 +293,7 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
 
         def mudar_vel(self, txt):
             try:
-                self.vel = float(txt.replace("×", ""))
+                self.vel = float(txt.replace("×", "").replace(",", "."))
             except ValueError:
                 self.vel = 1.0
             if self.playing:
@@ -313,44 +350,19 @@ def _reproduzir_qt(fonte, resultados, stats, fps, opc, bloquear=True):
     return None
 
 
-def _botao(txt, dica, slot, largo=False):
-    from PySide6 import QtCore, QtWidgets
-    b = QtWidgets.QPushButton(txt)
-    b.setToolTip(dica)
-    b.setCursor(QtCore.Qt.PointingHandCursor)
-    b.clicked.connect(slot)
-    b.setFixedSize(64 if largo else 46, 38)
-    b.setFocusPolicy(QtCore.Qt.NoFocus)
-    return b
-
-
-def _check(txt, valor, slot):
-    from PySide6 import QtCore, QtWidgets
-    c = QtWidgets.QCheckBox(txt)
-    c.setChecked(bool(valor))
-    c.setFocusPolicy(QtCore.Qt.NoFocus)
-    c.toggled.connect(slot)
-    return c
-
-
-_QSS = """
-QWidget { background:#0f0f0f; color:#e6e8ee; font-family:'Segoe UI',sans-serif; font-size:13px; }
-QLabel#video { background:#000000; border:1px solid #2a2a2a; border-radius:8px; }
-QLabel#info { font-size:14px; }
-QLabel#pos  { color:#9aa3b2; min-width:72px; }
-QPushButton { background:#262626; border:1px solid #383838; border-radius:8px; font-size:16px; }
-QPushButton:hover { background:#303030; }
-QPushButton:pressed { background:#3a3a3a; }
-QComboBox { background:#262626; border:1px solid #383838; border-radius:6px; padding:3px 8px; }
-QComboBox QAbstractItemView { background:#262626; selection-background-color:#3a3a3a; }
-QSlider::groove:horizontal { height:6px; background:#2a2a2a; border-radius:3px; }
-QSlider::sub-page:horizontal { background:#92D400; border-radius:3px; }
-QSlider::handle:horizontal { background:#eaecf2; width:14px; margin:-5px 0; border-radius:7px; }
-QSlider::handle:horizontal:hover { background:#ffffff; }
-QCheckBox { color:#c9ceda; spacing:6px; }
-QCheckBox::indicator { width:16px; height:16px; border-radius:4px; border:1px solid #444b5c; background:#262626; }
-QCheckBox::indicator:checked { background:#92D400; border-color:#92D400; }
-"""
+def _marcas_de_avisos(resultados):
+    """[(primeira imagem, última, nível)] de cada aviso seguido, para a barra do tempo."""
+    marcas = []
+    for k, r in enumerate(resultados):
+        al = (r.get("seg") or {}).get("alertas") or []
+        if not al:
+            continue
+        nivel = "perigo" if any(n == "perigo" for n, _ in al) else "atencao"
+        if marcas and marcas[-1][1] == k - 1 and marcas[-1][2] == nivel:
+            marcas[-1][1] = k
+        else:
+            marcas.append([k, k, nivel])
+    return marcas
 
 
 # ======================== player OpenCV (fallback) ========================

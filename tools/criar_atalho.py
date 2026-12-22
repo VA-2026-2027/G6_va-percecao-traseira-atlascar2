@@ -8,6 +8,7 @@ ambiente de trabalho (Windows). Corre UMA vez, a partir da pasta do projeto:
 O atalho abre a aplicação de janela (tools/abrir_app.pyw -> percecao/gui.py) sem consola.
 Também se pode arrastar um vídeo/bag para cima do atalho para o abrir logo.
 """
+import argparse
 import os
 import subprocess
 import sys
@@ -84,6 +85,9 @@ Write-Output (Join-Path $d 'Perceção Traseira.lnk')
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")           # consolas sem UTF-8: um acento não pode parar isto
     ico = criar_icone()
     print("Ícone:", ico)
     if sys.platform == "win32":

@@ -19,104 +19,17 @@ import traceback
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from . import estilo, textos
+from .estilo import QSS, botao, cartao, repolir, rotulo, sombra
+
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASTA_RESULTADOS = os.path.join(RAIZ, "resultados")
-ICONE = os.path.join(RAIZ, "assets", "icone.ico")
 EXT_VIDEO = (".mp4", ".avi", ".mov", ".mkv", ".mcap", ".m4v", ".wmv")
 
-# Cores da Universidade de Aveiro (identidade de ua.pt): PRETO e BRANCO como base,
-# VERDE UA (#92D400) como cor de destaque.
-UA_VERDE = "#92D400"
-UA_VERDE_HOVER = "#a6e21a"
-UA_PRETO = "#000000"
-ACCENT = UA_VERDE
-QSS = f"""
-* {{ font-family: 'Segoe UI', sans-serif; }}
-QMainWindow, QWidget#raiz {{ background: #0f0f0f; }}
-QWidget {{ color: #ececec; font-size: 13px; }}
-QFrame#cabecalho {{ background: {UA_PRETO}; border-bottom: 4px solid {UA_VERDE}; }}
-QLabel#marca {{ color: #ffffff; font-size: 12px; font-weight: 600; letter-spacing: 1px; }}
-QLabel#titulo {{ font-size: 26px; font-weight: 700; color: #ffffff; }}
-QLabel#subtitulo {{ color: #a3a3a3; font-size: 13px; }}
-QLabel#seccao {{ color: {UA_VERDE}; font-size: 11px; font-weight: 700; letter-spacing: 1px; }}
-QLabel#muted {{ color: #9a9a9a; }}
-QFrame#cartao {{ background: #1a1a1a; border: 1px solid #2a2a2a; border-radius: 14px; }}
-QFrame#zona {{ background: #151515; border: 2px dashed #3a3a3a; border-radius: 16px; }}
-QFrame#zona[ativa="true"] {{ border-color: {UA_VERDE}; background: #1a2210; }}
-QFrame#zona[escolhida="true"] {{ border-style: solid; border-color: {UA_VERDE}; background: #182010; }}
-QPushButton {{ background: #262626; border: 1px solid #383838; border-radius: 9px;
-              padding: 8px 16px; font-weight: 600; color: #f2f2f2; }}
-QPushButton:hover {{ background: #303030; border-color: #4a4a4a; }}
-QPushButton:pressed {{ background: #3a3a3a; }}
-QPushButton:disabled {{ color: #5f5f5f; background: #1b1b1b; border-color: #262626; }}
-QPushButton#primario {{ background: {UA_VERDE}; border: none; color: {UA_PRETO}; font-size: 15px;
-                       font-weight: 700; padding: 12px 28px; border-radius: 11px; }}
-QPushButton#primario:hover {{ background: {UA_VERDE_HOVER}; }}
-QPushButton#primario:disabled {{ background: #2c3320; color: #6b7358; }}
-QPushButton#perigo {{ background: #3a1d1d; border-color: #5a2a2a; color: #ff8a8a; }}
-QPushButton#perigo:hover {{ background: #472424; }}
-QPushButton#seg {{ background: #1f1f1f; border: 1px solid #333333; border-radius: 8px;
-                  padding: 7px 14px; color: #b5b5b5; }}
-QPushButton#seg:hover {{ border-color: #555555; }}
-QPushButton#seg:checked {{ background: {UA_VERDE}; border-color: {UA_VERDE}; color: {UA_PRETO}; }}
-QPushButton#recente {{ background: transparent; border: none; text-align: left; color: {UA_VERDE};
-                      padding: 3px 4px; font-weight: 500; }}
-QPushButton#recente:hover {{ color: #ffffff; text-decoration: underline; }}
-QCheckBox {{ spacing: 8px; color: #d0d0d0; }}
-QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid #4a4a4a;
-                        background: #1f1f1f; }}
-QCheckBox::indicator:checked {{ background: {UA_VERDE}; border-color: {UA_VERDE}; }}
-QSpinBox {{ background: #1f1f1f; border: 1px solid #333333; border-radius: 8px; padding: 5px 8px;
-           min-width: 110px; }}
-QSpinBox:focus {{ border-color: {UA_VERDE}; }}
-QProgressBar {{ background: #232323; border: none; border-radius: 6px; height: 12px;
-               text-align: center; color: transparent; }}
-QProgressBar::chunk {{ background: {UA_VERDE}; border-radius: 6px; }}
-QLabel#preview {{ background: #000000; border: 1px solid #2a2a2a; border-radius: 12px; }}
-QLabel#chipnum {{ font-size: 22px; font-weight: 700; color: #ffffff; }}
-QLabel#chiplab {{ color: #9a9a9a; font-size: 11px; }}
-QLabel#aviso {{ background: #3a2c0c; color: #f3b21b; border-radius: 8px; padding: 8px 12px;
-               font-weight: 600; }}
-QLabel#aviso[nivel="perigo"] {{ background: #3d1a14; color: #f0592a; }}
-QLabel#aviso[nivel="ok"] {{ background: #1a240b; color: {UA_VERDE}; }}
-QTabWidget::pane {{ border: none; }}
-QTabBar::tab {{ background: #1a1a1a; padding: 8px 16px; border-radius: 8px; margin-right: 4px; }}
-QTabBar::tab:selected {{ background: {UA_VERDE}; color: {UA_PRETO}; }}
-QScrollArea {{ border: none; background: transparent; }}
-QToolTip {{ background: #000000; color: #ffffff; border: 1px solid {UA_VERDE}; }}
-"""
-
 
 # ============================================================================
-# utilitários de interface
+# peças da interface
 # ============================================================================
-def rotulo(txt, nome=None, wrap=False):
-    l = QtWidgets.QLabel(txt)
-    if nome:
-        l.setObjectName(nome)
-    l.setWordWrap(wrap)
-    return l
-
-
-def cartao():
-    f = QtWidgets.QFrame()
-    f.setObjectName("cartao")
-    return f
-
-
-def sombra(w, raio=28, alfa=110):
-    ef = QtWidgets.QGraphicsDropShadowEffect(w)
-    ef.setBlurRadius(raio)
-    ef.setOffset(0, 6)
-    ef.setColor(QtGui.QColor(0, 0, 0, alfa))
-    w.setGraphicsEffect(ef)
-
-
-def repolir(w):
-    w.style().unpolish(w)
-    w.style().polish(w)
-
-
 class Segmentado(QtWidgets.QWidget):
     """Botões de escolha única lado a lado (ex.: Rápida | Precisa)."""
     mudou = QtCore.Signal(str)
@@ -128,9 +41,11 @@ class Segmentado(QtWidgets.QWidget):
         lay.setSpacing(6)
         self.grupo = QtWidgets.QButtonGroup(self)
         self.botoes = {}
-        for chave, txt in opcoes:
-            b = QtWidgets.QPushButton(txt)
+        for chave, txt, *ico in opcoes:
+            b = QtWidgets.QPushButton(f" {txt}" if ico else txt)
             b.setObjectName("seg")
+            if ico:
+                b.setIcon(estilo.icone(ico[0], "#b5b5b5", 18, cor_ligado=estilo.UA_PRETO))
             b.setCheckable(True)
             b.setCursor(QtCore.Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, c=chave: self.mudou.emit(c))
@@ -149,25 +64,78 @@ class Segmentado(QtWidgets.QWidget):
 
 
 class Chip(QtWidgets.QFrame):
-    """Número grande + legenda (contagens ao vivo / resultados)."""
+    """Número grande e legenda: contagens ao vivo e resultados. compacto = lado a lado."""
 
-    def __init__(self, legenda, cor=None):
+    def __init__(self, legenda, cor=None, compacto=False):
         super().__init__()
         self.setObjectName("cartao")
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
-        lay.setSpacing(0)
+        lay = (QtWidgets.QHBoxLayout if compacto else QtWidgets.QVBoxLayout)(self)
+        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setSpacing(12 if compacto else 0)
         self.num = rotulo("—", "chipnum")
         if cor:
             self.num.setStyleSheet(f"color:{cor};")
+        if compacto:
+            self.num.setMinimumWidth(34)
         lay.addWidget(self.num)
-        self.lab = rotulo(legenda, "chiplab", wrap=True)
-        lay.addWidget(self.lab)
+        lay.addWidget(rotulo(legenda, "chiplab", wrap=True), 1)
 
-    def definir(self, valor, legenda=None):
+    def definir(self, valor):
         self.num.setText(str(valor))
-        if legenda is not None:
-            self.lab.setText(legenda)
+
+
+class Aviso(QtWidgets.QFrame):
+    """Faixa com ícone e texto: verde sem avisos, âmbar em atenção, vermelha em perigo."""
+    CORES = {"ok": ("visto", estilo.UA_VERDE), "atencao": ("aviso", estilo.AMBAR), "perigo": ("aviso", estilo.VERMELHO)}
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("aviso")
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        self.ico, self.txt = rotulo(), rotulo()
+        lay.addWidget(self.ico)
+        lay.addWidget(self.txt, 1)
+        self._nivel = None
+        self.definir("ok", "Sem avisos")
+
+    def definir(self, nivel, txt):
+        self.txt.setText(txt)
+        if nivel != self._nivel:
+            self._nivel = nivel
+            nome, cor = self.CORES.get(nivel, self.CORES["atencao"])
+            self.ico.setPixmap(estilo.pixmap(nome, cor, 18))
+            self.setProperty("nivel", nivel)
+            repolir(self)
+
+
+class Mapa(QtWidgets.QLabel):
+    """Imagem do mapa da volta, ajustada ao espaço; clicar abre o mapa interativo."""
+    clicado = QtCore.Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setAlignment(QtCore.Qt.AlignCenter)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setToolTip("Clicar para abrir o mapa interativo")
+        self.setMinimumSize(420, 236)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+        self._pix = None
+
+    def definir(self, img):
+        self._pix = QtGui.QPixmap.fromImage(img)
+        self._ajustar()
+
+    def _ajustar(self):
+        if self._pix is not None:
+            self.setPixmap(self._pix.scaled(self.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._ajustar()
+
+    def mousePressEvent(self, e):
+        self.clicado.emit()
 
 
 class ZonaFicheiro(QtWidgets.QFrame):
@@ -183,8 +151,8 @@ class ZonaFicheiro(QtWidgets.QFrame):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setAlignment(QtCore.Qt.AlignCenter)
         lay.setSpacing(6)
-        self.icone = rotulo("🎞️")
-        self.icone.setStyleSheet("font-size: 38px;")
+        self.icone = rotulo()
+        self.icone.setPixmap(estilo.pixmap("carregar", "#8a8a8a", 36))
         self.icone.setAlignment(QtCore.Qt.AlignCenter)
         self.texto = rotulo("Arrasta para aqui a gravação", None)
         self.texto.setStyleSheet("font-size: 16px; font-weight: 600;")
@@ -195,15 +163,12 @@ class ZonaFicheiro(QtWidgets.QFrame):
             lay.addWidget(w)
         bts = QtWidgets.QHBoxLayout()
         bts.setAlignment(QtCore.Qt.AlignCenter)
-        self.bt_fich = QtWidgets.QPushButton("Escolher ficheiro…")
-        self.bt_pasta = QtWidgets.QPushButton("Escolher pasta…")
-        for b in (self.bt_fich, self.bt_pasta):
-            b.setCursor(QtCore.Qt.PointingHandCursor)
-            bts.addWidget(b)
+        self.bt_fich = botao("Escolher ficheiro…", "video", slot=self.escolher_ficheiro)
+        self.bt_pasta = botao("Escolher pasta…", "pasta", slot=self.escolher_pasta)
+        bts.addWidget(self.bt_fich)
+        bts.addWidget(self.bt_pasta)
         lay.addSpacing(6)
         lay.addLayout(bts)
-        self.bt_fich.clicked.connect(self.escolher_ficheiro)
-        self.bt_pasta.clicked.connect(self.escolher_pasta)
 
     def _inicio(self):
         p = os.path.join(RAIZ, "data")
@@ -224,7 +189,7 @@ class ZonaFicheiro(QtWidgets.QFrame):
 
     def mostrar(self, caminho):
         nome = os.path.basename(caminho.rstrip("/\\")) or caminho
-        self.icone.setText("✅")
+        self.icone.setPixmap(estilo.pixmap("visto", estilo.UA_VERDE, 36))
         self.texto.setText(nome)
         self.detalhe.setText(descrever_fonte(caminho))
         self.setProperty("escolhida", True)
@@ -329,9 +294,8 @@ class Trabalhador(QtCore.QThread):
                 img = para_qimage(desenho.desenhar(frame, res, ttc_risco=cfg.limiar_risco,
                                                    estacionamento=estacionamento), 960)
             seg_ = res.get("seg") or {}
-            info = dict(veic=len(res["veic"]["bb"]), duas=len(res["duas_rodas"]["bb"]),
-                        peoes=len(res["peoes"]["bb"]), sinais=len(res["sinais"]["bb"]),
-                        alertas=seg_.get("alertas", []), linhas=(res.get("linhas") or {}).get("n", 0))
+            info = dict(textos.contagens(res), alertas=seg_.get("alertas", []),
+                        linhas=(res.get("linhas") or {}).get("n", 0))
             self.progresso.emit(k, n, (k + 1) / max(agora - t0, 1e-6), img, info)
 
         primeira = [True]
@@ -351,7 +315,7 @@ class Trabalhador(QtCore.QThread):
             raise RuntimeError("A gravação não tem imagens que se consigam ler.")
         self.estado.emit("A guardar os resultados…")
         app.exportar(resultados, stats, cfg, pasta)
-        app._graficos(stats, False, cfg.limiar_risco, pasta=pasta)
+        app.desenhar_graficos(stats, False, cfg.limiar_risco, pasta=pasta)
         self.terminado.emit(dict(fonte=fonte, resultados=resultados, stats=stats, pasta=pasta,
                                  video=video, dt=dt, cfg=cfg, cancelado=self._parar,
                                  caminho=self.caminho, estacionamento=estacionamento))
@@ -364,8 +328,8 @@ class Janela(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Perceção Traseira — ATLASCAR2")
-        if os.path.isfile(ICONE):
-            self.setWindowIcon(QtGui.QIcon(ICONE))
+        if os.path.isfile(estilo.ICONE):
+            self.setWindowIcon(QtGui.QIcon(estilo.ICONE))
         self.resize(1120, 800)
         self.cfg = QtCore.QSettings("G6-VA", "PercecaoTraseira")
         self.caminho = None
@@ -426,36 +390,32 @@ class Janela(QtWidgets.QMainWindow):
         lay.addLayout(self.caixa_recentes)
         self._atualizar_recentes()
 
-        op = cartao()
+        op, dentro = cartao("OPÇÕES", (22, 16, 22, 20))
         sombra(op, 24, 70)
-        g = QtWidgets.QGridLayout(op)
-        g.setContentsMargins(22, 18, 22, 18)
-        g.setHorizontalSpacing(26)
-        g.setVerticalSpacing(14)
-        g.addWidget(rotulo("OPÇÕES", "seccao"), 0, 0, 1, 4)
+        g = QtWidgets.QGridLayout()
+        g.setHorizontalSpacing(36)
+        g.setVerticalSpacing(20)
+        g.setColumnStretch(0, 1)
+        g.setColumnStretch(1, 1)
+        dentro.addSpacing(4)
+        dentro.addLayout(g)
 
-        self.seg_qual = Segmentado([("rapida", "⚡ Rápida"), ("precisa", "🎯 Precisa")],
+        self.seg_qual = Segmentado([("rapida", "Rápida", "rapida"), ("precisa", "Precisa", "precisa")],
                                    self.cfg.value("qualidade", "precisa"))
         self.lbl_qual = rotulo("", "muted", wrap=True)
         self.seg_qual.mudou.connect(lambda _: self._texto_qualidade())
-        g.addWidget(rotulo("Qualidade"), 1, 0)
-        g.addWidget(self.seg_qual, 1, 1)
-        g.addWidget(self.lbl_qual, 2, 1)
+        g.addWidget(_campo("Qualidade", self.seg_qual, self.lbl_qual), 0, 0)
 
         self.seg_cam = Segmentado([("traseira", "Traseira"), ("frontal", "Frontal")],
                                   self.cfg.value("camara", "traseira"))
-        g.addWidget(rotulo("Câmara"), 1, 2)
-        g.addWidget(self.seg_cam, 1, 3)
-        g.addWidget(rotulo("frontal: vídeos de teste com a câmara virada para a frente", "muted",
-                           wrap=True), 2, 3)
+        g.addWidget(_campo("Câmara", self.seg_cam, "Frontal: vídeos de teste com a câmara virada para a frente"), 0, 1)
 
         self.sp_vel = QtWidgets.QSpinBox()
         self.sp_vel.setRange(0, 200)
         self.sp_vel.setSuffix(" km/h")
         self.sp_vel.setSpecialValueText("desconhecida")
         self.sp_vel.setValue(int(self.cfg.value("vel_kmh", 0)))
-        g.addWidget(rotulo("Velocidade do carro"), 3, 0)
-        g.addWidget(self.sp_vel, 3, 1, QtCore.Qt.AlignLeft)
+        g.addWidget(_campo("Velocidade do carro", self.sp_vel, "Se a gravação já a trouxer, usa-se essa"), 1, 0)
 
         self.seg_dur = Segmentado([("tudo", "Tudo"), ("parte", "Só o início")],
                                   self.cfg.value("duracao", "tudo"))
@@ -466,21 +426,20 @@ class Janela(QtWidgets.QMainWindow):
         self.sp_frames.setValue(int(self.cfg.value("max_frames", 300)))
         self.seg_dur.mudou.connect(lambda c: self.sp_frames.setEnabled(c == "parte"))
         self.sp_frames.setEnabled(self.seg_dur.valor() == "parte")
-        dur = QtWidgets.QHBoxLayout()
-        dur.addWidget(self.seg_dur)
-        dur.addWidget(self.sp_frames)
-        dur.addStretch(1)
-        g.addWidget(rotulo("Analisar"), 3, 2)
-        g.addLayout(dur, 3, 3)
+        dur = QtWidgets.QWidget()
+        ld = QtWidgets.QHBoxLayout(dur)
+        ld.setContentsMargins(0, 0, 0, 0)
+        ld.addWidget(self.seg_dur)
+        ld.addWidget(self.sp_frames)
+        ld.addStretch(1)
+        g.addWidget(_campo("Analisar", dur, "15 imagens são cerca de 1 segundo de gravação"), 1, 1)
 
         self.ck_video = QtWidgets.QCheckBox("Gravar vídeo anotado (.mp4)")
         self.ck_video.setChecked(self.cfg.value("gravar_video", "false") == "true")
         self.ck_estac = QtWidgets.QCheckBox("Guias de estacionamento no vídeo")
         self.ck_estac.setChecked(self.cfg.value("estacionamento", "false") == "true")
-        g.addWidget(self.ck_video, 4, 1)
-        g.addWidget(self.ck_estac, 4, 3)
-        g.setColumnStretch(1, 1)
-        g.setColumnStretch(3, 1)
+        g.addWidget(self.ck_video, 2, 0)
+        g.addWidget(self.ck_estac, 2, 1)
         lay.addWidget(op)
         self._texto_qualidade()
 
@@ -488,11 +447,8 @@ class Janela(QtWidgets.QMainWindow):
         fundo = QtWidgets.QHBoxLayout()
         fundo.addWidget(rotulo("Os resultados ficam em  Projeto\\resultados\\", "muted"))
         fundo.addStretch(1)
-        self.bt_analisar = QtWidgets.QPushButton("Analisar  ▶")
-        self.bt_analisar.setObjectName("primario")
-        self.bt_analisar.setCursor(QtCore.Qt.PointingHandCursor)
+        self.bt_analisar = botao("Analisar", "play", "primario", self._analisar)
         self.bt_analisar.setEnabled(False)
-        self.bt_analisar.clicked.connect(self._analisar)
         sombra(self.bt_analisar, 22, 90)
         fundo.addWidget(self.bt_analisar)
         lay.addLayout(fundo)
@@ -500,9 +456,9 @@ class Janela(QtWidgets.QMainWindow):
 
     def _texto_qualidade(self):
         if self.seg_qual.valor() == "rapida":
-            self.lbl_qual.setText("YOLO11n a 640 px — bom sem placa gráfica")
+            self.lbl_qual.setText("YOLO11n a 640 px: para computadores sem placa gráfica")
         else:
-            self.lbl_qual.setText("YOLO11m a 1280 px — apanha objetos pequenos (precisa de GPU)")
+            self.lbl_qual.setText("YOLO11m a 1280 px: apanha objetos pequenos (precisa de GPU)")
 
     def _recentes(self):
         rec = self.cfg.value("recentes", []) or []
@@ -552,9 +508,9 @@ class Janela(QtWidgets.QMainWindow):
 
     def _gpu_pronta(self, nome):
         if nome:
-            self.lbl_gpu.setText(f"🟢 GPU: {nome}")
+            self.lbl_gpu.setText(f"<span style='color:{estilo.UA_VERDE}'>●</span>  GPU: {nome}")
         else:
-            self.lbl_gpu.setText("⚪ sem GPU NVIDIA — usa a qualidade Rápida")
+            self.lbl_gpu.setText("○  sem GPU NVIDIA: usa a qualidade Rápida")
             if self.cfg.value("qualidade") is None:
                 self.seg_qual.definir("rapida")
                 self._texto_qualidade()
@@ -566,8 +522,7 @@ class Janela(QtWidgets.QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
         topo = QtWidgets.QHBoxLayout()
-        self.lbl_nome = rotulo("", None)
-        self.lbl_nome.setStyleSheet("font-size: 17px; font-weight: 700;")
+        self.lbl_nome = rotulo("", "titulo2")
         topo.addWidget(self.lbl_nome, 1)
         self.lbl_estado = rotulo("", "muted")
         topo.addWidget(self.lbl_estado)
@@ -585,21 +540,20 @@ class Janela(QtWidgets.QMainWindow):
 
         lado = QtWidgets.QVBoxLayout()
         lado.setSpacing(10)
+        lado.addWidget(rotulo("NESTA IMAGEM", "seccao"))
         self.chips = {}
-        for chave, leg, cor in (("veic", "veículos", "#4aa8ff"), ("duas", "duas rodas", "#ff9a3c"),
-                                ("peoes", "peões", "#ffe14d"), ("sinais", "sinais", "#e77be7"),
-                                ("linhas", "linhas da faixa", "#92D400")):
-            c = Chip(leg + " nesta imagem", cor)
-            c.setFixedWidth(190)
+        for chave, leg in (("veic", "veículos"), ("duas_rodas", "duas rodas"), ("peoes", "peões"),
+                           ("sinais", "sinais"), ("linhas", "linhas da faixa")):
+            c = Chip(leg, estilo.COR[chave], compacto=True)
+            c.setFixedWidth(180)
             self.chips[chave] = c
             lado.addWidget(c)
         lado.addStretch(1)
         meio.addLayout(lado)
         lay.addLayout(meio, 1)
 
-        self.lbl_aviso = rotulo("Sem avisos", "aviso")
-        self.lbl_aviso.setProperty("nivel", "ok")
-        lay.addWidget(self.lbl_aviso)
+        self.aviso = Aviso()
+        lay.addWidget(self.aviso)
 
         self.barra = QtWidgets.QProgressBar()
         self.barra.setRange(0, 0)
@@ -607,10 +561,7 @@ class Janela(QtWidgets.QMainWindow):
         fundo = QtWidgets.QHBoxLayout()
         self.lbl_prog = rotulo("", "muted")
         fundo.addWidget(self.lbl_prog, 1)
-        self.bt_cancelar = QtWidgets.QPushButton("Parar e ver o que já foi analisado")
-        self.bt_cancelar.setObjectName("perigo")
-        self.bt_cancelar.setCursor(QtCore.Qt.PointingHandCursor)
-        self.bt_cancelar.clicked.connect(self._cancelar)
+        self.bt_cancelar = botao("Parar e ver o que já foi analisado", nome="perigo", slot=self._cancelar)
         fundo.addWidget(self.bt_cancelar)
         lay.addLayout(fundo)
         return p
@@ -656,21 +607,17 @@ class Janela(QtWidgets.QMainWindow):
             self.barra.setRange(0, n)
             self.barra.setValue(k + 1)
             falta = (n - k - 1) / max(fps, 1e-6)
-            self.lbl_prog.setText(f"{k + 1} / {n} imagens  ·  {fps:.1f} imagens/s  ·  "
-                                  f"faltam {_duracao(falta)}")
+            self.lbl_prog.setText(f"{100 * (k + 1) / n:.0f} %  ·  imagem {k + 1} de {n}  ·  {textos.num(fps)} imagens/s"
+                                  f"  ·  faltam {textos.duracao(falta)}")
         else:
-            self.lbl_prog.setText(f"{k + 1} imagens  ·  {fps:.1f} imagens/s")
-        for c in ("veic", "duas", "peoes", "sinais", "linhas"):
-            self.chips[c].definir(info[c])
+            self.lbl_prog.setText(f"{k + 1} imagens  ·  {textos.num(fps)} imagens/s")
+        for chave, chip in self.chips.items():
+            chip.definir(info[chave])
         al = info["alertas"]
         if al:
-            nivel, txt = al[0]
-            self.lbl_aviso.setText(("⛔ " if nivel == "perigo" else "⚠️ ") + txt.capitalize())
-            self.lbl_aviso.setProperty("nivel", nivel)
+            self.aviso.definir(al[0][0], textos.frase(al[0][1]))
         else:
-            self.lbl_aviso.setText("✓ Sem avisos")
-            self.lbl_aviso.setProperty("nivel", "ok")
-        repolir(self.lbl_aviso)
+            self.aviso.definir("ok", "Sem avisos")
         if img is not None:
             self._ultima_img = img
             self._mostrar_preview()
@@ -708,8 +655,7 @@ class Janela(QtWidgets.QMainWindow):
         lay = QtWidgets.QVBoxLayout(p)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
-        self.lbl_res_tit = rotulo("Análise concluída", None)
-        self.lbl_res_tit.setStyleSheet("font-size: 19px; font-weight: 700;")
+        self.lbl_res_tit = rotulo("Análise concluída", "titulo2")
         lay.addWidget(self.lbl_res_tit)
         self.lbl_res_sub = rotulo("", "muted", wrap=True)
         lay.addWidget(self.lbl_res_sub)
@@ -717,10 +663,13 @@ class Janela(QtWidgets.QMainWindow):
         grelha = QtWidgets.QGridLayout()
         grelha.setSpacing(12)
         self.cards = {}
-        defs = [("frames", "imagens analisadas", None), ("linhas", "com as 2 linhas da faixa", "#92D400"),
-                ("veic", "veículos diferentes", "#4aa8ff"), ("duas", "duas rodas diferentes", "#ff9a3c"),
-                ("peoes", "peões diferentes", "#ffe14d"), ("sinais", "tipos de sinal reconhecidos", "#e77be7"),
-                ("avisos", "das imagens com avisos", "#ffb547"), ("ttc", "tempo até à colisão mínimo", "#ff7b86")]
+        defs = [("frames", "imagens analisadas", None), ("linhas", "com as 2 linhas da faixa", estilo.COR["linhas"]),
+                ("veic", "veículos diferentes (seguidos 1 s ou mais)", estilo.COR["veic"]),
+                ("duas_rodas", "duas rodas diferentes", estilo.COR["duas_rodas"]),
+                ("peoes", "peões diferentes", estilo.COR["peoes"]),
+                ("sinais", "tipos de sinal reconhecidos", estilo.COR["sinais"]),
+                ("avisos", "das imagens com avisos", estilo.AMBAR),
+                ("ttc", "tempo até à colisão mínimo, na nossa faixa", estilo.VERMELHO)]
         for i, (k, leg, cor) in enumerate(defs):
             c = Chip(leg, cor)
             sombra(c, 18, 60)
@@ -728,111 +677,63 @@ class Janela(QtWidgets.QMainWindow):
             grelha.addWidget(c, i // 4, i % 4)
         lay.addLayout(grelha)
 
-        det = cartao()
-        dl = QtWidgets.QVBoxLayout(det)
-        dl.setContentsMargins(20, 14, 20, 14)
-        dl.addWidget(rotulo("DETALHES", "seccao"))
+        det, dl = cartao("DETALHES")
         self.lbl_det = rotulo("", None, wrap=True)
         self.lbl_det.setTextFormat(QtCore.Qt.RichText)
-        self.lbl_det.setStyleSheet("line-height: 150%; color: #c9ceda;")
         dl.addWidget(self.lbl_det)
         dl.addStretch(1)
-        # o mapa da volta (só com GNSS): clicar abre o mapa interativo
-        self.lbl_mapa = QtWidgets.QLabel()
-        self.lbl_mapa.setAlignment(QtCore.Qt.AlignCenter)
-        self.lbl_mapa.setCursor(QtCore.Qt.PointingHandCursor)
-        self.lbl_mapa.setToolTip("Mapa da volta: clicar para abrir o mapa interativo")
-        self.lbl_mapa.mousePressEvent = lambda e: self._abrir_mapa()
+        self.cartao_mapa, ml = cartao(margens=(14, 14, 14, 14))     # só com GNSS; a imagem já traz título
+        self.mapa = Mapa()
+        self.mapa.clicado.connect(self._abrir_mapa)
+        ml.addWidget(self.mapa, 1)
         meio = QtWidgets.QHBoxLayout()
         meio.setSpacing(12)
         meio.addWidget(det, 1)
-        meio.addWidget(self.lbl_mapa)
-        lay.addLayout(meio)
-        lay.addStretch(1)
+        meio.addWidget(self.cartao_mapa, 1)
+        lay.addLayout(meio, 1)
 
         bts = QtWidgets.QHBoxLayout()
         bts.setSpacing(10)
-        self.bt_player = QtWidgets.QPushButton("▶  Abrir o player")
-        self.bt_player.setObjectName("primario")
-        self.bt_graf = QtWidgets.QPushButton("📈  Gráficos")
-        self.bt_pasta = QtWidgets.QPushButton("📂  Pasta dos resultados")
-        self.bt_video = QtWidgets.QPushButton("🎬  Vídeo anotado")
-        self.bt_mapa = QtWidgets.QPushButton("🗺  Mapa da volta")
-        self.bt_nova = QtWidgets.QPushButton("＋  Nova análise")
+        self.bt_player = botao("Abrir o player", "play", "primario", self._abrir_player)
+        self.bt_graf = botao("Gráficos", "grafico", slot=self._abrir_graficos)
+        self.bt_mapa = botao("Mapa da volta", "mapa", slot=self._abrir_mapa)
+        self.bt_pasta = botao("Pasta dos resultados", "pasta", slot=lambda: _abrir(self.res["pasta"]))
+        self.bt_video = botao("Vídeo anotado", "video", slot=lambda: _abrir(self.res["video"]))
+        self.bt_nova = botao("Nova análise", "nova", slot=self._nova)
         for b in (self.bt_player, self.bt_graf, self.bt_mapa, self.bt_pasta, self.bt_video):
-            b.setCursor(QtCore.Qt.PointingHandCursor)
             bts.addWidget(b)
         bts.addStretch(1)
-        self.bt_nova.setCursor(QtCore.Qt.PointingHandCursor)
         bts.addWidget(self.bt_nova)
         sombra(self.bt_player, 22, 90)
-        self.bt_player.clicked.connect(self._abrir_player)
-        self.bt_graf.clicked.connect(self._abrir_graficos)
-        self.bt_pasta.clicked.connect(lambda: _abrir(self.res["pasta"]))
-        self.bt_mapa.clicked.connect(self._abrir_mapa)
-        self.bt_video.clicked.connect(lambda: _abrir(self.res["video"]))
-        self.bt_nova.clicked.connect(self._nova)
         lay.addLayout(bts)
         return p
 
     def _terminado(self, r):
+        from . import app, mapa
         self.res = r
         st, rs = r["stats"], r["resultados"]
         n = len(st)
-        ids = collections.defaultdict(set)
-        sinais = set()
-        for res in rs:
-            for g in ("veic", "duas_rodas", "peoes"):
-                ids[g].update(i for i in res[g].get("id", []) if i is not None and i >= 0)
-            sinais.update(s["nome"] for s in res.get("sinais_vistos", []))
-        com2 = sum(1 for s in st if s.get("nlinhas") == 2)
-        com_av = sum(1 for s in st if s.get("alertas"))
+        sinais = {s["nome"] for res in rs for s in res.get("sinais_vistos", [])}
         ttcs = [s["ttc_min"] for s in st if s["ttc_min"] != float("inf")]
-        self.cards["frames"].definir(n)
-        self.cards["linhas"].definir(f"{100 * com2 / n:.0f} %")
-        self.cards["veic"].definir(len(ids["veic"]))
-        self.cards["duas"].definir(len(ids["duas_rodas"]))
-        self.cards["peoes"].definir(len(ids["peoes"]))
-        self.cards["sinais"].definir(len(sinais))
-        self.cards["avisos"].definir(f"{100 * com_av / n:.0f} %")
-        self.cards["ttc"].definir(f"{min(ttcs):.1f} s" if ttcs else "—")
-
-        avisos = collections.Counter()
-        for s in st:
-            for a in filter(None, (s.get("alertas") or "").split(" | ")):
-                avisos[_tipo_aviso(a)] += 1
-        est = collections.Counter(s.get("estado_dist") for s in st)
-        tipos_e = [s.get("tipo_esq") for s in st if s.get("tipo_esq")]
-        tipos_d = [s.get("tipo_dir") for s in st if s.get("tipo_dir")]
-        linhas = []
-        if sinais:
-            linhas.append("<b>Sinais:</b> " + ", ".join(sorted(sinais)))
-        if avisos:
-            linhas.append("<b>Avisos mais frequentes:</b> " + " · ".join(
-                f"{a} ({c} imagens)" for a, c in avisos.most_common(4)))
-        if est.get("ok") or est.get("atencao") or est.get("perigo"):
-            linhas.append("<b>Veículo atrás na nossa faixa:</b> " + " · ".join(
-                f"{nome} {100 * est.get(k, 0) / n:.0f}%" for k, nome in
-                (("ok", "a distância segura"), ("atencao", "perto demais"), ("perigo", "em risco"))))
-        if tipos_e or tipos_d:
-            linhas.append("<b>Tipo das linhas:</b> " + " · ".join(
-                f"{lado}: {_maioria(t)}" for lado, t in (("esquerda (imagem)", tipos_e),
-                                                         ("direita (imagem)", tipos_d)) if t))
-        linhas.append(f"<span style='color:#8b93a3'>Ficheiros: deteccoes.csv, linhas.csv, "
-                      f"seguranca.csv e gráficos em {r['pasta']}</span>")
-        self.lbl_det.setText("<br>".join(linhas))
+        valores = dict(app.contar_diferentes(rs, r["fonte"].fps), frames=n, sinais=len(sinais),
+                       linhas=f"{100 * sum(s.get('nlinhas') == 2 for s in st) / n:.0f} %",
+                       avisos=f"{100 * sum(bool(s.get('alertas')) for s in st) / n:.0f} %",
+                       ttc=f"{textos.num(min(ttcs))} s" if ttcs else "—")
+        for chave, v in valores.items():
+            self.cards[chave].definir(v)
+        self.lbl_det.setText(_detalhes(st, sinais))
 
         fps = n / max(r["dt"], 1e-6)
-        self.lbl_res_tit.setText("Análise interrompida — resultados parciais" if r["cancelado"]
+        self.lbl_res_tit.setText("Análise interrompida: resultados parciais" if r["cancelado"]
                                  else "Análise concluída")
         nome = os.path.basename(r["caminho"].rstrip("/").rstrip(os.sep))
-        self.lbl_res_sub.setText(f"{nome}  ·  {_duracao(r['dt'])} ({fps:.1f} imagens/s)")
+        self.lbl_res_sub.setText(f"{nome}  ·  analisado em {textos.duracao(r['dt'])} ({textos.num(fps)} imagens/s)")
+        self.bt_pasta.setToolTip(r["pasta"])
         self.bt_mapa.setVisible(os.path.isfile(os.path.join(r["pasta"], "mapa_volta.html")))
-        from . import mapa
         tr = mapa.do_resultado(rs)
-        self.lbl_mapa.setVisible(tr is not None)
+        self.cartao_mapa.setVisible(tr is not None)
         if tr is not None:
-            self.lbl_mapa.setPixmap(QtGui.QPixmap.fromImage(para_qimage(mapa.quadro(tr), 576)))
+            self.mapa.definir(para_qimage(mapa.quadro(tr)))
         self.bt_video.setVisible(bool(r["video"]) and os.path.isfile(r["video"] or ""))
         self.pilha.setCurrentIndex(2)
         QtWidgets.QApplication.alert(self)
@@ -847,8 +748,8 @@ class Janela(QtWidgets.QMainWindow):
                               ttc_risco=r["cfg"].limiar_risco, estacionamento=r["estacionamento"],
                               bloquear=False)
         if w is not None:
-            if os.path.isfile(ICONE):
-                w.setWindowIcon(QtGui.QIcon(ICONE))
+            if os.path.isfile(estilo.ICONE):
+                w.setWindowIcon(QtGui.QIcon(estilo.ICONE))
             self._janelas.append(w)
 
     def _abrir_graficos(self):
@@ -897,18 +798,44 @@ class Janela(QtWidgets.QMainWindow):
 
 
 # ============================================================================
-def _duracao(s):
-    s = int(round(s))
-    if s < 60:
-        return f"{s} s"
-    if s < 3600:
-        return f"{s // 60} min {s % 60:02d} s"
-    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+def _campo(nome, controlo, ajuda=None):
+    """Uma opção: nome, controlo e a explicação por baixo."""
+    w = QtWidgets.QWidget()
+    lay = QtWidgets.QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(7)
+    lay.addWidget(rotulo(nome, "campo"))
+    lay.addWidget(controlo, 0, QtCore.Qt.AlignLeft)
+    if ajuda is not None:
+        lay.addWidget(rotulo(ajuda, "muted", wrap=True) if isinstance(ajuda, str) else ajuda)
+    lay.addStretch(1)
+    return w
+
+
+def _detalhes(stats, sinais):
+    """O resumo escrito dos resultados (HTML), um tema por linha."""
+    n = len(stats)
+    avisos = collections.Counter(_tipo_aviso(a) for s in stats
+                                 for a in filter(None, (s.get("alertas") or "").split(" | ")))
+    est = collections.Counter(s.get("estado_dist") for s in stats)
+    temas = []
+    if sinais:
+        temas.append(("Sinais", ", ".join(sorted(sinais))))
+    if avisos:
+        temas.append(("Avisos mais frequentes", "<br>".join(f"{a} ({c} imagens)" for a, c in avisos.most_common(4))))
+    if est.get("ok") or est.get("atencao") or est.get("perigo"):
+        temas.append(("Veículo atrás na nossa faixa", " · ".join(f"{nome} {100 * est.get(k, 0) / n:.0f} %" for k, nome in
+                      (("ok", "a distância segura"), ("atencao", "perto demais"), ("perigo", "em risco")))))
+    tipos = [(lado, [s[c] for s in stats if s.get(c)]) for lado, c in (("esquerda", "tipo_esq"), ("direita", "tipo_dir"))]
+    if any(t for _, t in tipos):
+        temas.append(("Linhas (lados da imagem)", " · ".join(f"{lado}: {_maioria(t)}" for lado, t in tipos if t)))
+    temas.append(("Ficheiros", "deteccoes.csv, linhas.csv, seguranca.csv e gráficos, na pasta dos resultados"))
+    return "".join(f"<p style='margin:0 0 9px 0'><span style='color:{estilo.TEXTO2}'>{a}</span><br>{b}</p>" for a, b in temas)
 
 
 def _maioria(lista):
-    c = collections.Counter(lista).most_common(1)[0]
-    return f"{c[0]} ({100 * c[1] / len(lista):.0f}%)"
+    tipo, vezes = collections.Counter(lista).most_common(1)[0]
+    return f"{textos.LINHAS.get(tipo, tipo)} ({100 * vezes / len(lista):.0f} %)"
 
 
 def _tipo_aviso(txt):
@@ -920,7 +847,7 @@ def _tipo_aviso(txt):
                         ("MARCHA-ATRAS", "Marcha-atrás: obstáculo perto")):
         if chave in t:
             return nome
-    return txt.capitalize()
+    return textos.frase(txt)
 
 
 def _abrir(caminho):
@@ -952,8 +879,8 @@ def main():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     app.setApplicationName("Perceção Traseira")
     app.setStyleSheet(QSS)
-    if os.path.isfile(ICONE):
-        app.setWindowIcon(QtGui.QIcon(ICONE))
+    if os.path.isfile(estilo.ICONE):
+        app.setWindowIcon(QtGui.QIcon(estilo.ICONE))
     j = Janela()
     j.show()
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):   # abrir com um ficheiro (arrastar p/ o atalho)

@@ -9,6 +9,7 @@ Formas de a correr:
   - linha de comandos:  python -m percecao <fonte> [opções]   (ver --help)
   - depois de 'pip install .':  va-percecao <fonte> [opções]
 """
+import collections
 import datetime
 import json
 import os
@@ -16,6 +17,7 @@ import time
 
 import numpy as np
 
+from .graficos import desenhar as desenhar_graficos
 from .pipeline import Config, Pipeline
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # pasta do projeto
@@ -32,16 +34,17 @@ def nova_pasta_resultados(fonte_path):
 
 class GravadorVideo:
     """Vídeo anotado em H.264 de boa qualidade (texto nítido), com o ffmpeg do pacote
-    imageio-ffmpeg. Sem ele, recai para o 'mp4v' do OpenCV (pior: borra o texto pequeno)."""
+    imageio-ffmpeg. crf 26: o texto lê-se como em 18 e o ficheiro tem cerca de um terço do tamanho.
+    Sem ele, recai para o 'mp4v' do OpenCV (pior: borra o texto pequeno)."""
 
-    def __init__(self, caminho, fps, largura, altura, crf=18):
+    def __init__(self, caminho, fps, largura, altura, crf=26):
         self.cv = self.gen = None
         try:
             import imageio_ffmpeg
             self.gen = imageio_ffmpeg.write_frames(
                 caminho, (largura, altura), fps=fps, codec="libx264", pix_fmt_in="bgr24",
                 pix_fmt_out="yuv420p", macro_block_size=8,
-                output_params=["-crf", str(crf), "-preset", "veryfast"])
+                output_params=["-crf", str(crf), "-preset", "fast"])
             self.gen.send(None)
         except ImportError:
             import cv2
@@ -63,8 +66,6 @@ class GravadorVideo:
 
 def _entregar_lidar(pipe, novo, ja):
     """Passa ao Pipeline as mensagens do G04 que ainda não lhe foram entregues."""
-    import json
-
     from .fusao_lidar import ler_objetos_g04
     if novo["objetos"] is not None and novo["objetos"][0] != ja["objetos"]:
         i, t, txt = novo["objetos"]
@@ -171,6 +172,17 @@ def exportar(resultados, stats, cfg, pasta="."):
         print(f"Mapa da volta: {fich}")
 
 
+def contar_diferentes(resultados, fps=15.0, minimo=1.0):
+    """{grupo: quantos objetos diferentes}. Só contam os seguidos pelo menos `minimo` segundos: o seguidor
+    dá um número novo a cada falha, e um carro estacionado visto de relance não é mais um veículo."""
+    vistos = {g: collections.Counter() for g in ("veic", "duas_rodas", "peoes")}
+    for res in resultados:
+        for g, c in vistos.items():
+            c.update({i for i in res[g].get("id", []) if i is not None and i >= 0})
+    k = min(max(int(round(minimo * (fps or 15.0))), 1), max(len(resultados), 1))
+    return {g: sum(1 for n in c.values() if n >= k) for g, c in vistos.items()}
+
+
 def executar(fonte_path, cfg=None, mostrar=True, graficos=True, gravar_video=False,
              fich_video=None, max_frames=0, fich_gt="", estacionamento=False):
     """Tudo o que esta análise produz (CSV, gráficos, vídeo) vai para
@@ -199,7 +211,7 @@ def executar(fonte_path, cfg=None, mostrar=True, graficos=True, gravar_video=Fal
     if mostrar:
         player.reproduzir(fonte, resultados, stats, fps=fonte.fps, ttc_risco=cfg.limiar_risco,
                           estacionamento=estacionamento)
-    _graficos(stats, graficos, cfg.limiar_risco, pasta=pasta)
+    desenhar_graficos(stats, graficos, cfg.limiar_risco, pasta=pasta)
     fonte.fechar()
     return resultados, stats
 
@@ -244,52 +256,3 @@ def _resumo(stats):
     if ttcs:
         print(f"Aproximação: TTC mínimo = {min(ttcs):.1f}s | frames em risco = "
               f"{riscos} ({100 * riscos / n:.0f}%)")
-
-
-def _graficos(stats, mostrar, LIMIAR_RISCO=1.0, pasta=PASTA_RESULTADOS, bloquear=True):
-    """Gráficos (PNG na pasta dada). bloquear=False: dentro de uma app Qt já a correr."""
-    if not stats:
-        return
-    import matplotlib
-    if not mostrar:
-        matplotlib.use("Agg")         # sem janela (só grava PNG)
-    import matplotlib.pyplot as plt
-    os.makedirs(pasta, exist_ok=True)
-    x = [s["frame"] for s in stats]
-
-    f1 = plt.figure("Deteções por frame")
-    plt.plot(x, [s.get("nlinhas", 0) for s in stats], label="Linhas", alpha=0.7)
-    plt.plot(x, [s["nveic"] for s in stats], label="Veículos")
-    plt.plot(x, [s["nduas"] for s in stats], label="2 rodas")
-    plt.plot(x, [s["npeoes"] for s in stats], label="Peões")
-    plt.plot(x, [s["nsinais"] for s in stats], label="Sinais")
-    plt.xlabel("Frame"); plt.ylabel("Nº de deteções"); plt.grid(True); plt.legend()
-    plt.title("Deteções por frame")
-    f1.savefig(os.path.join(pasta, "graf_deteccoes.png"), dpi=120, bbox_inches="tight")
-
-    y = [s["ttc_min"] if s["ttc_min"] != float("inf") else float("nan") for s in stats]
-    if any(v == v for v in y):        # existe algum não-NaN
-        f2 = plt.figure("Aproximação (TTC)")
-        plt.plot(x, y, "b-")
-        plt.axhline(LIMIAR_RISCO, color="r", linestyle="--", label="limiar de risco")
-        plt.xlabel("Frame"); plt.ylabel("TTC mínimo (s)"); plt.grid(True); plt.legend()
-        plt.title("Tempo para colisão do veículo mais próximo por trás")
-        f2.savefig(os.path.join(pasta, "graf_ttc.png"), dpi=120, bbox_inches="tight")
-
-    d = [s["dist_atras"] if s.get("dist_atras") is not None else float("nan") for s in stats]
-    if any(v == v for v in d):
-        f3 = plt.figure("Distância ao veículo de trás")
-        plt.plot(x, d, "k-", lw=1, label="distância (monocular, aprox.)")
-        cores = {"ok": "tab:green", "atencao": "tab:orange", "perigo": "tab:red"}
-        for k, c in cores.items():
-            xs = [xi for xi, s in zip(x, stats) if s.get("estado_dist") == k]
-            ys = [di for di, s in zip(d, stats) if s.get("estado_dist") == k]
-            plt.scatter(xs, ys, s=8, c=c, label=k)
-        plt.xlabel("Frame"); plt.ylabel("Distância (m)"); plt.grid(True); plt.legend()
-        plt.title("Distância de segurança ao veículo que segue atrás (nossa faixa)")
-        f3.savefig(os.path.join(pasta, "graf_distancia.png"), dpi=120, bbox_inches="tight")
-
-    if mostrar:
-        plt.show(block=bloquear)
-    else:
-        plt.close("all")

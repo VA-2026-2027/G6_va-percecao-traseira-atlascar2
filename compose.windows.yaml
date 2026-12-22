@@ -85,6 +85,13 @@ services:
       -o /data/${GRUPO:-g06}_atlascar2_$$(date +%Y%m%d_%H%M%S)_${PERCURSO:-percurso}
       -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_packets|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
 
+  sensores:                   # vigia: avisa logo no terminal se um sensor não enviar nada ou se calar
+    <<: *ros
+    profiles: [gravar, verificar]
+    command: >
+      ros2 run va_g06 sensores --ros-args -r __ns:=/${GRUPO:-g06} -p grupo:=${GRUPO:-g06}
+      -p esperados:=${SENSORES:-camara,gnss,can,encoder,lidar,percecao}
+
   foxglove:
     <<: *ros
     profiles: [foxglove]

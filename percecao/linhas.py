@@ -132,6 +132,7 @@ PARAMS = dict(
     seguir=0.08,          # procura a linha de cada lado a menos disto (fração) de onde
                           #   estava antes, antes de escolher pela proximidade ao centro
     # --- outras marcações no pavimento ---
+    marca_perto=9.0,      # m: com uma passadeira ou linha de paragem até aqui não nascem linhas da faixa
     marcacoes=True,       # passadeiras e linhas de paragem (na vista de cima)
 )
 
@@ -303,6 +304,7 @@ class DetetorLinhas:
         self._vistos = {"esq": deque(maxlen=n), "dir": deque(maxlen=n)}
         self._tipo = {"esq": deque(maxlen=15), "dir": deque(maxlen=15)}
         self._tipo_atual = {"esq": None, "dir": None}
+        self._bruto = None                 # brancura e amarelidão da vista de cima, sem CLAHE
         self._mostrada = {"esq": False, "dir": False}   # histerese do aparecer/desaparecer
         self._rn_top = {"esq": None, "dir": None}    # extensão desenhada (suavizada à parte)
         self._clahe = cv2.createCLAHE(clipLimit=self.p["clahe"], tileGridSize=(4, 4))
@@ -418,6 +420,7 @@ class DetetorLinhas:
             self._atravessada = 30 if atravessada else max(self._atravessada - 1, 0)
             if self._atravessada:
                 achados = [a for a in achados if a[0] != "linha_paragem"]
+            achados = [a for a in achados if a[0] == "passadeira" or not self._e_lancil(a, val, ppm_r)]
         # duas zebras quase juntas são a mesma, e ao longe uma linha de paragem não se distingue
         zebras = sorted((a for a in achados if a[0] == "passadeira"), key=lambda a: a[1])
         achados = [a for a in achados if a[0] == "guias"
@@ -443,8 +446,67 @@ class DetetorLinhas:
                                       bev=(int(r0), int(r1), int(c0), int(c1))))
         return saida
 
+    def _e_lancil(self, marca, val, ppm_r):
+        """Um lancil visto de frente também é uma barra clara atravessada, mas do lado de lá há passeio ou
+        calçada, bem mais claros do que a estrada. Medido na volta de 21/12: a diferença do chão de um lado
+        para o outro é <= 27 níveis nas linhas verdadeiras e >= 36 nos lancis."""
+        if self._bruto is None:
+            return False
+        _, r0, r1, c0, c1 = marca[:5]
+        chao = []
+        for a, b in ((r0 - 1.2 * ppm_r, r0 - 0.3 * ppm_r), (r1 + 0.3 * ppm_r, r1 + 1.2 * ppm_r)):
+            z = slice(max(int(a), 0), max(int(b), 0)), slice(c0, c1)
+            v = self._bruto[0][z][val[z] > 0]
+            if v.size < 50:
+                return False
+            chao.append(float(np.median(v)))
+        return chao[0] - chao[1] > 34.0
+
     @staticmethod
-    def _zebra(branco, dentro, asfalto, tinta, ppm, ppm_r):
+    def _pente(branco, dentro, a, b, barras, ppm):
+        """Duas barras certas e as outras gastas ou no meio de um reflexo: procura as que faltam onde a
+        passadeira as teria (o passo é ~1 m). Só com três barras certas no sítio é que uma do meio pode
+        não se ver de todo. Devolve as barras todas, ou None se não for uma zebra."""
+        r0, r1 = max(a["r0"], b["r0"]), min(a["r1"], b["r1"])
+        r, decl = (r0 + r1) / 2.0, (a["decl"] + b["decl"]) / 2.0
+        vao = b["col"](r) - a["col"](r)
+        linhas = np.arange(r0 + (r1 - r0) // 6, r1 - (r1 - r0) // 6)
+        W = branco.shape[1]
+
+        def nivel(col, meia):                       # mediana de uma tira inclinada como as barras
+            c = np.round(col + decl * (linhas - r)).astype(int)[:, None] + np.arange(-meia, meia + 1)
+            rr = np.repeat(linhas[:, None], c.shape[1], 1)
+            ok = (c >= 0) & (c < W)
+            ok[ok] = dentro[rr[ok], c[ok]]
+            return float(np.median(branco[rr[ok], c[ok]])) if ok.mean() > 0.7 else None
+
+        colunas = np.array([x["col"](r) for x in barras
+                            if min(x["r1"], r1) - max(x["r0"], r0) >= 0.6 * (r1 - r0) and abs(x["decl"] - decl) <= 0.35])
+        meia = max(2, int(0.12 * ppm))
+        for m in (1, 2, 3):
+            passo = vao / m
+            if not 0.85 * ppm <= passo <= 1.15 * ppm:
+                continue
+            dentes = []
+            for q in range(-4, m + 5):
+                col = a["col"](r) + q * passo
+                n, e, d = nivel(col, meia), nivel(col - passo / 2, meia), nivel(col + passo / 2, meia)
+                if n is None or (e is None and d is None):
+                    continue
+                dentes.append((q, col, n - max(v for v in (e, d) if v is not None)))
+            barra = lambda col: np.abs(colunas - col).min() <= 0.2 * ppm
+            certos = [t for t in dentes if t[2] >= 25.0 or barra(t[1])]
+            meio = [t for t in dentes if 0 <= t[0] <= m]
+            if len(certos) >= 3 and len(certos) >= 0.6 * len(dentes) and (
+                    min(t[2] for t in meio) > 0.0 or sum(barra(t[1]) for t in certos) >= 3):
+                larg, qs = (a["larg"] + b["larg"]) / 2.0, [t[0] for t in certos]
+                return [dict(r0=r0, r1=r1, larg=larg, decl=decl, c0=max(int(c - larg / 2), 0), c1=min(int(c + larg / 2), W),
+                             col=lambda y, c=c: c + decl * (y - r))
+                        for q, c, _ in dentes if min(qs) <= q <= max(qs)]
+        return None
+
+    @classmethod
+    def _zebra(cls, branco, dentro, asfalto, tinta, ppm, ppm_r):
         """Passadeiras com as barras ao longo da estrada: [(r0, r1, c0, c1, cantos)].
         O contraste é LOCAL (top-hat na horizontal: a barra contra o asfalto dos dois lados): com
         o chão molhado a contraluz, ou numa lomba, um limiar para a imagem toda perde as barras."""
@@ -485,9 +547,14 @@ class DetetorLinhas:
                     break
                 if passo >= 0.6 * ppm and passo - (a["larg"] + b["larg"]) / 2.0 >= 0.25 * ppm:
                     grupo.append(j)
-            if len(grupo) < 3:
-                continue
             g_ = [barras[j] for j in grupo]
+            if len(grupo) < 3:
+                g_ = next(filter(None, (cls._pente(branco, dentro, barras[i], b, barras, ppm) for b in barras[i + 1:]
+                                        if min(barras[i]["r1"], b["r1"]) - max(barras[i]["r0"], b["r0"])
+                                        >= 0.6 * max(b["r1"] - b["r0"], barras[i]["r1"] - barras[i]["r0"])
+                                        and abs(barras[i]["decl"] - b["decl"]) <= 0.35)), None)
+                if g_ is None:
+                    continue
             r = float(np.median([(b["r0"] + b["r1"]) / 2.0 for b in g_]))
             passos = np.diff([b["col"](r) for b in g_])
             if passos.std() > 0.25 * passos.mean():
@@ -756,8 +823,15 @@ class DetetorLinhas:
         bw = p["bev_w"]
         out = {"n": 0, "esq": None, "dir": None, "outras": [], "chave": chave,
                "horizonte": y_h}
+        # em cima de uma passadeira não há linhas da faixa: as que já se seguiam continuam, mas não nascem
+        # outras (com o carro lá parado, as juntas do asfalto acabavam por parecer uma)
+        ppm_r = (p["bev_h"] - 1.0) / max(g["x_far"] - g["x_near"], 1e-6)
+        na_passadeira = any(a[0] != "guias" and g["x_far"] - a[2] / ppm_r <= p["marca_perto"]
+                            for a in getattr(self, "_marc_brutas", []))
         for lado in ("esq", "dir"):
             c = ego.get(lado)
+            if na_passadeira and self._estado[lado] is None:
+                c = None
             em_espera = False
             if c is not None:
                 novo = np.array(list(c["coef"]) + [c["rn_min"]], float)
@@ -813,6 +887,16 @@ class DetetorLinhas:
                                      confianca=float(1.0 - self._falta[lado] / (p["memoria"] + 1.0)),
                                      cobertura=float(c["cobertura"]) if c else None,
                                      tracos=self._tracos(e[:3], e[3], g) if tipo == "tracejada" else None)
+        # cada lado tem a sua memória: se as duas acabarem mais juntas do que uma faixa pode ter, uma
+        # delas é uma junta do asfalto ou um reflexo. Fica a mais bem medida
+        if out["esq"] and out["dir"]:
+            col = {l: float(np.polyval(out[l]["coef"], 1.0)) for l in ("esq", "dir")}
+            if col["dir"] - col["esq"] < p["largura_faixa"][0] * bw:
+                pior = min(("dir", "esq"), key=lambda l: (out[l]["confianca"], out[l]["cobertura"] or 0.0))
+                out[pior], self._estado[pior] = None, None
+                self._mostrada[pior], self._rn_top[pior], self._tipo_atual[pior] = False, None, None
+                self._tipo[pior].clear()
+                self._vistos[pior].clear()
         for c in outras:
             pts = curva_para_img(c["coef"], c["rn_min"], g, n=25)
             if len(pts) >= 2:

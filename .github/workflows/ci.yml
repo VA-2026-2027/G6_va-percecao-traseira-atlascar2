@@ -23,14 +23,20 @@ jobs:
       # comandos do compose e o .env do repositório, até processarem imagens
       - name: Arranque dos nós (câmara simulada -> perceção)
         run: |
-          docker compose --profile simulado up -d simulador percecao
+          export SENSORES=camara,percecao
+          docker compose --profile simulado --profile verificar up -d simulador percecao sensores
           for i in $(seq 36); do
             docker compose logs percecao 2>&1 | grep -q "fps processadas" && ok=1 && break
             sleep 5
           done
-          docker compose --profile simulado logs --tail 60 simulador percecao
-          docker compose --profile simulado down
-          test "$ok" = 1
+          # e a vigia dos sensores tem de os ver aos dois a enviar
+          for i in $(seq 12); do
+            docker compose --profile verificar logs sensores 2>&1 | grep -q "TUDO OK" && vigia=1 && break
+            sleep 5
+          done
+          docker compose --profile simulado --profile verificar logs --tail 60 simulador percecao sensores
+          docker compose --profile simulado --profile verificar down
+          test "$ok" = 1 && test "$vigia" = 1
       - name: URDF comum com as poses do .env
         run: |
           docker compose --profile urdf up -d carro

@@ -30,12 +30,13 @@ Camadas (de baixo para cima):
   7) Tira com os últimos SINAIS reconhecidos (recorte + nome), no canto inferior esquerdo.
 """
 import os
-import unicodedata
 from collections import OrderedDict
 from functools import lru_cache
 
 import cv2
 import numpy as np
+
+from . import textos
 
 # ---------------------------- cores (BGR) ----------------------------
 BRANCO = (255, 255, 255)
@@ -45,12 +46,13 @@ AMARELO = (0, 220, 255)
 AMBAR = (0, 170, 255)
 VERDE = (90, 200, 60)
 CIANO = (230, 210, 0)
+LARANJA = (0, 140, 255)
 
 COR_GRUPO = {"veic": (255, 160, 30),        # azul
              "duas_rodas": (0, 128, 255),   # laranja
              "peoes": (0, 230, 255),        # amarelo
              "sinais": (220, 60, 220)}      # magenta
-NOME_GRUPO = {"veic": "veiculos", "duas_rodas": "2 rodas", "peoes": "peoes", "sinais": "sinais"}
+NOME_GRUPO = {"veic": "veículo", "duas_rodas": "2 rodas", "peoes": "peão", "sinais": "sinal"}
 COR_ESTADO = {"perigo": VERMELHO, "atencao": AMBAR, "ok": VERDE, "livre": (170, 170, 170)}
 
 LINHA_ESQ = (40, 40, 235)      # vermelho
@@ -58,9 +60,6 @@ LINHA_DIR = (40, 200, 40)      # verde
 VERDE_FAIXA = (80, 220, 80)    # preenchimento da faixa do carro
 DIVISORIA = (235, 235, 235)    # divisória ESTIMADA (sem linhas pintadas): branco
 TTC_MOSTRAR = 10.0             # s: TTC maiores não se escrevem (não há risco; é só ruído)
-
-NOME_PT = {"car": "carro", "truck": "camiao", "bus": "autocarro", "bicycle": "bicicleta",
-           "motorcycle": "mota", "person": "peao", "stop sign": "STOP"}
 
 FONTE = cv2.FONT_HERSHEY_SIMPLEX
 
@@ -85,8 +84,8 @@ def desenhar(frame, res, ttc_risco=1.0, lim_veic=0.5, vista_cima=True, estaciona
     est = res.get("estac") or {}
     nav = res.get("nav") or {}
     _faixa_do_carro(out, lin, seg, e, f)
-    _linhas(out, lin, e)
-    _marcacoes(out, (lin or {}).get("marcacoes", []), e)
+    no_chao = _linhas(out, lin, e)
+    no_chao += _marcacoes(out, (lin or {}).get("marcacoes", []), e)
     if est.get("ativo") and seg.get("chave"):          # marcha-atrás: guias pelo volante
         from .linhas import geometria
         desenho_nav.guias_dinamicas(out, est, geometria(tuple(seg["chave"]))[0], f,
@@ -103,7 +102,7 @@ def desenhar(frame, res, ttc_risco=1.0, lim_veic=0.5, vista_cima=True, estaciona
     if nav.get("atual") is not None:
         ocupados.append(desenho_nav.minimapa(out, nav, e))
     ocupados.append(_tira_sinais(out, res.get("sinais_vistos", []), e))
-    _rotulos(out, rotulos, [r for r in ocupados if r], e)
+    _rotulos(out, rotulos, no_chao, [r for r in ocupados if r], e)
     return out
 
 
@@ -244,11 +243,6 @@ def _escala(H):
 
 
 # ================================ texto ================================
-def _ascii(txt):
-    """O putText do OpenCV não desenha acentos: 'cedência' -> 'cedencia'."""
-    return unicodedata.normalize("NFKD", str(txt)).encode("ascii", "ignore").decode()
-
-
 def _px(fs):
     """Tamanho da letra (px) equivalente à escala fs do putText."""
     return max(9, int(round(27 * fs)))
@@ -301,32 +295,81 @@ def _rotulo(img, txt, org, cor, fs=0.5, centrado=True, ocupados=None, alt=None):
         if ocupados is not None and any(r[0] < q[2] and q[0] < r[2] and r[1] < q[3] and q[1] < r[3]
                                         for q in ocupados):
             continue
-        rr = max(2, (r[3] - r[1]) // 4)
-        cv2.rectangle(img, (r[0] + rr, r[1]), (r[2] - rr, r[3]), cor, -1)
-        cv2.rectangle(img, (r[0], r[1] + rr), (r[2], r[3] - rr), cor, -1)
-        for cx_, cy_ in ((r[0] + rr, r[1] + rr), (r[2] - rr, r[1] + rr),
-                         (r[0] + rr, r[3] - rr), (r[2] - rr, r[3] - rr)):
-            cv2.circle(img, (cx_, cy_), rr, cor, -1, cv2.LINE_AA)
-        _pil_texto(img, txt, x + 4, y - 2, BRANCO, tam, negrito=True)
+        colar(img, _etiqueta(txt, tuple(int(c) for c in cor[::-1]), tam), r[0], r[1])
         if ocupados is not None:
             ocupados.append(r)
         return True
     return False
 
 
-def _caixa_translucida(img, x0, y0, x1, y1, cor=(20, 20, 20), alfa=0.62):
-    x0, y0 = max(0, x0), max(0, y0)
-    x1, y1 = min(img.shape[1], x1), min(img.shape[0], y1)
-    if x1 <= x0 or y1 <= y0:
-        return
-    roi = img[y0:y1, x0:x1]
-    roi[:] = (roi * (1 - alfa) + np.array(cor, np.float32) * alfa).astype(np.uint8)
+def sobre(cor_rgb):
+    """Cor do texto que se lê em cima de cor_rgb: quase preto nas claras, branco nas escuras."""
+    r, g, b = cor_rgb[:3]
+    return (15, 15, 15) if 0.299 * r + 0.587 * g + 0.114 * b > 150 else (255, 255, 255)
+
+
+@lru_cache(maxsize=512)
+def _etiqueta(txt, cor_rgb, tam):
+    """Texto sobre um retângulo de cantos redondos, já pronto a colar."""
+    from PIL import Image, ImageDraw
+    f = _fonte(tam, True)
+    asc, desc = f.getmetrics()
+    w, h = int(f.getlength(txt)) + 9, asc + desc + 5
+    fundo = Image.new("L", (4 * w, 4 * h), 0)             # ao quádruplo: cantos lisos
+    ImageDraw.Draw(fundo).rounded_rectangle([0, 0, 4 * w - 1, 4 * h - 1], radius=h, fill=235)
+    tela = Image.new("RGBA", (w, h), cor_rgb + (0,))
+    tela.putalpha(fundo.resize((w, h), Image.LANCZOS))
+    ImageDraw.Draw(tela).text((4, 3), txt, font=f, fill=sobre(cor_rgb) + (255,))
+    return tela
+
+
+@lru_cache(maxsize=16)
+def _fundo_cartao(pw, ph, k, lado):
+    from PIL import Image, ImageDraw
+    s = 4
+    masc = Image.new("L", (s * pw, s * ph), 0)
+    ImageDraw.Draw(masc).rounded_rectangle([0, 0, s * pw - 1, s * ph - 1], radius=int(s * 12 * k), fill=255)
+    masc = masc.resize((pw, ph), Image.LANCZOS)
+    tela = Image.new("RGBA", (pw, ph), (14, 14, 14, 232))
+    b = max(3, int(4 * k))                                 # a faixa verde, recortada pelos cantos
+    ImageDraw.Draw(tela).rectangle([0, 0, b - 1, ph] if lado == "esq" else [pw - b, 0, pw, ph], fill=UA_VERDE + (255,))
+    alfa = np.asarray(tela.getchannel("A"), np.uint16) * np.asarray(masc, np.uint16) // 255
+    tela.putalpha(Image.fromarray(alfa.astype(np.uint8)))
+    return tela
+
+
+def cartao(pw, ph, k, titulo=None, lado="esq"):
+    """Fundo comum a todos os cartões do vídeo: preto translúcido, cantos redondos, faixa verde UA
+    do lado da borda da imagem e título."""
+    from PIL import ImageDraw
+    tela = _fundo_cartao(pw, ph, k, lado).copy()
+    if titulo:
+        x = int((16 if lado == "esq" else 12) * k)
+        ImageDraw.Draw(tela).text((x, int(10 * k)), titulo, font=_fonte(int(11 * k), True), fill=UA_VERDE)
+    return tela
+
+
+def colar(img, tela, x0, y0):
+    """Mistura uma imagem RGBA (PIL) na imagem BGR, recortada às margens. Devolve o retângulo."""
+    H, W = img.shape[:2]
+    x0, y0 = int(x0), int(y0)
+    a0, b0 = max(0, -x0), max(0, -y0)
+    x1, y1 = min(W, x0 + tela.width), min(H, y0 + tela.height)
+    if x1 <= x0 + a0 or y1 <= y0 + b0:
+        return None
+    rgba = np.asarray(tela)[b0: y1 - y0, a0: x1 - x0].astype(np.float32)
+    a = rgba[:, :, 3:4] / 255.0
+    roi = img[y0 + b0:y1, x0 + a0:x1]
+    roi[:] = (roi * (1 - a) + rgba[:, :, 2::-1] * a).astype(np.uint8)
+    return x0 + a0, y0 + b0, x1, y1
 
 
 # ================================ linhas ================================
 def _linhas(img, lin, e):
+    """Desenha as linhas da faixa. Devolve as etiquetas [(texto, ponto, cor)]."""
     if not lin:
-        return
+        return []
+    etiquetas = []
     esq, dir_ = lin.get("esq"), lin.get("dir")
     H = img.shape[0]
     y_h = float(lin.get("horizonte") or 0.4 * H)
@@ -336,7 +379,7 @@ def _linhas(img, lin, e):
     for seg, cor in ((esq, LINHA_ESQ), (dir_, LINHA_DIR)):
         if seg and _desenha_linha(img, seg, cor, esp):
             u, v = seg["pts"][-1]                      # ponto mais perto do carro
-            _rotulo(img, seg.get("tipo", ""), (int(u), int(v) - int(16 * e)), cor, 0.42 * e)
+            etiquetas.append((textos.LINHAS.get(seg.get("tipo"), ""), (int(u), int(v) - int(16 * e)), cor))
     div = lin.get("divisoria")
     if div and not (esq or dir_):                     # sem linhas pintadas: divisória estimada
         camada = img.copy()
@@ -344,7 +387,8 @@ def _linhas(img, lin, e):
         a = 0.75 * max(float(div.get("confianca", 1.0)), 0.2)
         cv2.addWeighted(camada, a, img, 1 - a, 0, dst=img)
         u, v = div["pts"][0]                           # ponto mais perto do carro
-        _rotulo(img, "divisoria (estimada)", (int(u), int(v) - int(16 * e)), (90, 90, 90), 0.40 * e)
+        etiquetas.append(("divisória (estimada)", (int(u), int(v) - int(16 * e)), (90, 90, 90)))
+    return etiquetas
 
 
 def _fita(img, pts, cor, esp, contorno=True):
@@ -422,26 +466,23 @@ def _polilinha(img, pts, cor, esp, tracejada=False):
 
 
 def _marcacoes(img, marcs, e):
-    for m in marcs:
+    """Pinta passadeiras, guias e linhas de paragem. Devolve as etiquetas [(texto, ponto, cor)], da
+    mais perto para a mais longe; das repetidas, só a primeira leva o nome."""
+    cores = {"passadeira": (CIANO, CIANO, (160, 140, 0)), "guias": (LARANJA, LARANJA, (0, 100, 200)),
+             "linha_paragem": (VERMELHO, BRANCO, VERMELHO)}      # enchimento, contorno, etiqueta
+    etiquetas, ditos = [], set()
+    for m in sorted(marcs, key=lambda m: m.get("dist") or 0.0):
         poli = np.array(m["pts"], np.int32)
+        cheio, borda, cor = cores.get(m["tipo"], cores["linha_paragem"])
         camada = img.copy()
-        if m["tipo"] == "passadeira":
-            cv2.fillPoly(camada, [poli], CIANO)
-            cv2.addWeighted(camada, 0.30, img, 0.70, 0, dst=img)
-            cv2.polylines(img, [poli], True, CIANO, max(2, int(2 * e)), cv2.LINE_AA)
-            nome, cor = "passadeira", (160, 140, 0)
-        elif m["tipo"] == "guias":
-            cv2.fillPoly(camada, [poli], (0, 140, 255))
-            cv2.addWeighted(camada, 0.30, img, 0.70, 0, dst=img)
-            cv2.polylines(img, [poli], True, (0, 140, 255), max(2, int(2 * e)), cv2.LINE_AA)
-            nome, cor = "guias de abrandamento", (0, 100, 200)
-        else:
-            cv2.fillPoly(camada, [poli], VERMELHO)
-            cv2.addWeighted(camada, 0.35, img, 0.65, 0, dst=img)
-            cv2.polylines(img, [poli], True, BRANCO, max(2, int(2 * e)), cv2.LINE_AA)
-            nome, cor = "linha de paragem", VERMELHO
+        cv2.fillPoly(camada, [poli], cheio, cv2.LINE_AA)
+        cv2.addWeighted(camada, 0.30, img, 0.70, 0, dst=img)
+        cv2.polylines(img, [poli], True, borda, max(2, int(2 * e)), cv2.LINE_AA)
+        nome = "" if m["tipo"] in ditos else textos.MARCACOES.get(m["tipo"], m["tipo"]) + "  "
+        ditos.add(m["tipo"])
         cx, cy = poli.mean(0).astype(int)
-        _rotulo(img, f"{nome} {m.get('dist', 0):.0f} m", (int(cx), int(cy)), cor, 0.45 * e)
+        etiquetas.append((f"{nome}{m.get('dist', 0):.0f} m", (int(cx), int(cy) + int(6 * e)), cor))
+    return etiquetas
 
 
 # =========================== guias de estacionamento ===========================
@@ -488,7 +529,7 @@ def _objetos(img, res, seg, ttc_risco, e):
         bb = gr["bb"][i]
         cor = COR_GRUPO[grupo]
         tipo = _get(gr, "tipo", i, "")
-        nome = NOME_PT.get(tipo, tipo)
+        nome = textos.CLASSES.get(tipo, tipo)
         partes = [nome or NOME_GRUPO[grupo]]
         oid = _get(gr, "id_vis", i, None)
         if oid is None:
@@ -501,9 +542,11 @@ def _objetos(img, res, seg, ttc_risco, e):
             d = round(d / 5.0) * 5 if d >= 30 else round(d)
             partes.append(("<" if _get(gr, "cortada", i, False) else "") + f"{d:.0f} m")
         ttc = None if estac else _get(gr, "ttc", i)
-        risco = ttc is not None and np.isfinite(ttc) and ttc <= ttc_risco
+        # na faixa ao lado o carro passa por nós: a caixa só fica vermelha com quem vem na nossa
+        risco = (ttc is not None and np.isfinite(ttc) and ttc <= ttc_risco
+                 and _get(gr, "faixa", i) in (None, "ego"))
         if ttc is not None and np.isfinite(ttc) and ttc <= TTC_MOSTRAR:
-            partes.append(f"TTC {ttc:.1f}s")       # só os que se aproximam a sério
+            partes.append(f"TTC {textos.num(ttc)} s")       # só os que se aproximam a sério
         if grupo == "sinais" and _get(gr, "sc", i) is not None:
             partes.append(f"{100 * gr['sc'][i]:.0f}%")
         e_seguidor = seguidor.get("grupo") == grupo and seguidor.get("i") == i
@@ -532,13 +575,17 @@ def _objetos(img, res, seg, ttc_risco, e):
     return [(bb, cor, etiqueta) for bb, cor, etiqueta, *_ in caixas if etiqueta]
 
 
-def _rotulos(img, rotulos, ocupados, e):
-    """Os rótulos das caixas, depois dos cartões, onde não chocam com nenhum deles."""
-    fs = 0.42 * e
+def _rotulos(img, rotulos, no_chao, ocupados, e):
+    """As etiquetas das caixas e, depois, as do pavimento, onde não chocam com nada."""
     for bb, cor, etiqueta in rotulos:
         x, y, w, h = bb
-        _rotulo(img, etiqueta, (int(x), int(y) - 3), cor, fs, centrado=False,
+        _rotulo(img, etiqueta, (int(x), int(y) - 3), cor, 0.42 * e, centrado=False,
                 ocupados=ocupados, alt=(int(x), int(y + h) + int(18 * e)))
+    for etiqueta, (x, y), cor in no_chao:
+        # se o sítio estiver tapado por um cartão ou outra etiqueta, tenta-se logo ao lado
+        for alt in ((x, y + int(26 * e)), (x - int(170 * e), y), (x + int(170 * e), y)):
+            if _rotulo(img, etiqueta, (x, y), cor, 0.45 * e, ocupados=ocupados, alt=alt):
+                break
 
 
 def _get(gr, chave, i, padrao=None):
@@ -627,11 +674,11 @@ def _pill(d, x, y, txt, cor, f, alt, cheia=False):
     return w
 
 
-def _triangulo_pil(d, cx, cy, t, cor):
+def _triangulo_pil(d, cx, cy, t, cor, exclamacao=(15, 15, 15)):
     """Triângulo de aviso (aula 5, ex. 4b): amarelo = 1 linha, vermelho = nenhuma."""
     d.polygon([(cx, cy - t), (cx - t, cy + 0.8 * t), (cx + t, cy + 0.8 * t)], fill=cor)
     d.text((cx, cy + 0.15 * t), "!", font=_fonte(max(8, int(1.2 * t)), True),
-           fill=(15, 15, 15), anchor="mm")
+           fill=exclamacao, anchor="mm")
 
 
 def _painel(img, res, seg, ttc_risco, e):
@@ -644,7 +691,7 @@ def _painel(img, res, seg, ttc_risco, e):
     f_pill = _fonte(int(11 * k), True)
     alt_p = int(20 * k)
 
-    tela = Image.new("RGBA", (pw, int(360 * k)), (0, 0, 0, 0))
+    tela = Image.new("RGBA", (pw, int(360 * k)), (0, 0, 0, 0))     # o conteúdo; o fundo vem no fim
     d = ImageDraw.Draw(tela)
     x, y = pad + int(4 * k), pad
 
@@ -670,7 +717,7 @@ def _painel(img, res, seg, ttc_risco, e):
         for lado, ab in (("esquerda", "Esq"), ("direita", "Dir")):
             t = tipos.get(lado)
             if t:
-                xx += _pill(d, xx, y, f"{ab} · {'contínua' if t == 'continua' else t}", P_BRANCO,
+                xx += _pill(d, xx, y, f"{ab} · {textos.LINHAS.get(t, t)}", P_BRANCO,
                             f_pill, alt_p) + int(6 * k)
             else:
                 xx += _pill(d, xx, y, f"{ab} · —", P_CINZA, f_pill, alt_p) + int(6 * k)
@@ -707,7 +754,7 @@ def _painel(img, res, seg, ttc_risco, e):
             xx = x + int(d.textlength(dist, font=f_big)) + int(12 * k)
             extra = []
             if s.get("ttc") is not None and np.isfinite(s["ttc"]) and s["ttc"] <= TTC_MOSTRAR:
-                extra.append(f"TTC {s['ttc']:.1f} s")
+                extra.append(f"TTC {textos.num(s['ttc'])} s")
             if s.get("vrel") is not None and abs(s["vrel"]) > 0.5:
                 extra.append(f"{'+' if s['vrel'] > 0 else '−'}{abs(3.6 * s['vrel']):.0f} km/h")
             if extra:
@@ -743,27 +790,14 @@ def _painel(img, res, seg, ttc_risco, e):
         # --- estacionamento ---
         if seg.get("livre_atras") is not None:
             d.text((x, y + alt_p / 2), "Espaço livre", font=f_lab, fill=P_TEXTO2, anchor="lm")
-            d.text((x + int(78 * k), y + alt_p / 2), f"{seg['livre_atras']:.1f} m", font=f_val,
+            d.text((x + int(78 * k), y + alt_p / 2), f"{textos.num(seg['livre_atras'])} m", font=f_val,
                    fill=P_BRANCO, anchor="lm")
             y += alt_p + int(6 * k)
 
     ph = min(y + pad - int(4 * k), tela.height)
-    # cartão: fundo preto translúcido, cantos redondos, faixa verde UA à esquerda
-    fundo = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
-    fd = ImageDraw.Draw(fundo)
-    fd.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=int(12 * k), fill=(12, 12, 12, 252),
-                         outline=(255, 255, 255, 30))
-    fd.rounded_rectangle([0, 0, int(4 * k), ph - 1], radius=int(2 * k), fill=UA_VERDE + (255,))
+    fundo = cartao(pw, ph, k)
     fundo.alpha_composite(tela.crop((0, 0, pw, ph)))
-
-    x0, y0 = int(12 * k), int(12 * k)
-    x1, y1 = min(W, x0 + pw), min(H, y0 + ph)
-    rgba = np.asarray(fundo)[: y1 - y0, : x1 - x0].astype(np.float32)
-    a = rgba[:, :, 3:4] / 255.0
-    roi = img[y0:y1, x0:x1].astype(np.float32)
-    roi[:] = roi * (1 - a) + rgba[:, :, 2::-1] * a          # RGB -> BGR
-    img[y0:y1, x0:x1] = roi.astype(np.uint8)
-    return x0, y0, x1, y1
+    return colar(img, fundo, int(12 * k), int(12 * k))
 
 
 def _avisos(img, alertas, e):
@@ -780,20 +814,33 @@ def _avisos(img, alertas, e):
     esq_livre, dir_livre = int(364 * k), W - int(254 * k)
     if dir_livre - esq_livre < 0.3 * W:                # imagem estreita: centrado
         esq_livre, dir_livre = 0, W
-    tam = _px(0.58 * e)
-    f = _fonte(tam, True)
     y = int(14 * e)
     for nivel, txt in alertas[:3]:
-        cor = VERMELHO if nivel == "perigo" else AMBAR
-        txt = "! " + str(txt)
-        tw, th = int(f.getlength(txt)), f.getmetrics()[0]
-        x = (esq_livre + dir_livre - tw) // 2
-        x = max(12, min(x, W - tw - 12))
-        _caixa_translucida(img, x - 12, y, x + tw + 12, y + th + int(14 * e), cor, 0.88)
-        _pil_texto(img, txt, x, y + th + int(5 * e), BRANCO, tam, negrito=True)
-        ret.append((x - 12, y, x + tw + 12, y + th + int(14 * e)))
-        y += th + int(20 * e)
+        faixa = _faixa_aviso(textos.frase(txt), nivel == "perigo", _px(0.58 * e))
+        x = max(12, min((esq_livre + dir_livre - faixa.width) // 2, W - faixa.width - 12))
+        colar(img, faixa, x, y)
+        ret.append((x, y, x + faixa.width, y + faixa.height))
+        y += faixa.height + int(6 * e)
     return ret
+
+
+@lru_cache(maxsize=128)
+def _faixa_aviso(txt, perigo, tam):
+    """Aviso pronto a colar: triângulo e texto sobre âmbar (atenção) ou vermelho (perigo)."""
+    from PIL import Image, ImageDraw
+    cor = (226, 48, 40) if perigo else P_AMBAR
+    f = _fonte(tam, True)
+    h, tri = int(1.9 * tam), int(0.42 * tam)
+    x_txt = int(0.9 * h) + tri
+    w = x_txt + int(f.getlength(txt)) + int(0.6 * h)
+    masc = Image.new("L", (4 * w, 4 * h), 0)
+    ImageDraw.Draw(masc).rounded_rectangle([0, 0, 4 * w - 1, 4 * h - 1], radius=int(1.3 * h), fill=242)
+    tela = Image.new("RGBA", (w, h), cor + (0,))
+    tela.putalpha(masc.resize((w, h), Image.LANCZOS))
+    d, tinta = ImageDraw.Draw(tela), sobre(cor)
+    _triangulo_pil(d, int(0.75 * h), h // 2 + 1, tri, tinta, cor)
+    d.text((x_txt, h / 2), txt, font=f, fill=tinta + (255,), anchor="lm")
+    return tela
 
 
 # ================================ vista de cima ================================
@@ -826,16 +873,10 @@ def _radar(img, res, seg, lin, e):
     def P(x, y):                                        # (m atrás, m à esq. da imagem) -> px
         return ax0 + (lado - y) * sx, ay1 - x * sy
 
-    tela = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
-    db = ImageDraw.Draw(tela)
-    db.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=int(12 * k), fill=(12, 12, 12, 245),
-                         outline=(255, 255, 255, 30))
-    db.rounded_rectangle([pw - int(4 * k) - 1, 0, pw - 1, ph - 1], radius=int(2 * k),
-                         fill=UA_VERDE + (255,))
+    tela = cartao(pw, ph, k, "VISTA DE CIMA", lado="dir")
     camada = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))   # desenho por cima (misturado no fim)
     d = ImageDraw.Draw(camada)
-    f_tit, f_pq = _fonte(int(11 * k), True), _fonte(int(10 * k))
-    d.text((pad, int(10 * k)), "VISTA DE CIMA", font=f_tit, fill=UA_VERDE)
+    f_pq = _fonte(int(10 * k))
     # anéis de distância
     for dist in (10, 20, 30, 40):
         yy = P(dist, 0)[1]
@@ -886,7 +927,7 @@ def _radar(img, res, seg, lin, e):
             ttc = _get(gr, "ttc", i)
             if seguidor.get("grupo") == grupo and seguidor.get("i") == i:
                 cor = P_ESTADO.get((seg or {}).get("estado_dist"), ("", cor))[1]
-            if ttc is not None and np.isfinite(ttc) and ttc <= 1.0:
+            if ttc is not None and np.isfinite(ttc) and ttc <= 1.0 and _get(gr, "faixa", i) in (None, "ego"):
                 cor = P_VERMELHO
             if dd + comp > alc:                         # mais longe: seta no topo
                 cx = P(0, yy)[0]
@@ -922,38 +963,37 @@ def _radar(img, res, seg, lin, e):
     d.polygon([(cx, cy - int(5 * k)), (cx - int(5 * k), cy + int(1 * k)), (cx + int(5 * k), cy + int(1 * k))],
               fill=UA_VERDE + (255,))                  # a câmara (olha para trás = para cima)
     tela.alpha_composite(camada)
-    x0, y0 = W - pw - int(12 * k), int(12 * k)
-    x1, y1 = min(W, x0 + pw), min(H, y0 + ph)
-    rgba = np.asarray(tela)[: y1 - y0, : x1 - x0].astype(np.float32)
-    a = rgba[:, :, 3:4] / 255.0
-    roi = img[y0:y1, x0:x1].astype(np.float32)
-    roi[:] = roi * (1 - a) + rgba[:, :, 2::-1] * a
-    img[y0:y1, x0:x1] = roi.astype(np.uint8)
-    return x0, y0, x1, y1
+    return colar(img, tela, W - pw - int(12 * k), int(12 * k))
 
 
 # ================================ sinais vistos ================================
 def _tira_sinais(img, vistos, e):
+    """Cartão com os últimos sinais reconhecidos: o recorte e o nome por baixo."""
     if not vistos:
-        return
+        return None
+    from PIL import Image, ImageDraw
     H, W = img.shape[:2]
-    lado = int(64 * e)
-    x = int(10 * e)
-    y = H - lado - int(34 * e)
-    f = _fonte(_px(0.38 * e))
-    _texto(img, "SINAIS", (x, y - int(6 * e)), BRANCO, 0.45 * e)
+    k = max(e, 0.72)
+    lado, margem, topo = int(64 * k), int(16 * k), int(30 * k)
+    f = _fonte(int(11 * k))
+    itens, x = [], margem
     for s in vistos:
-        rec = cv2.resize(s["recorte"], (lado, lado), interpolation=cv2.INTER_AREA)
-        if x + lado > W:
-            break
-        img[y:y + lado, x:x + lado] = rec
-        cv2.rectangle(img, (x, y), (x + lado, y + lado), COR_GRUPO["sinais"], 2)
         nome = s["nome"] if len(s["nome"]) <= 24 else s["nome"][:23] + "…"
-        larg = max(lado, int(f.getlength(nome)) + 6)
-        _caixa_translucida(img, x, y + lado, x + larg, y + lado + int(20 * e))
-        _pil_texto(img, nome, x + 2, y + lado + int(15 * e), BRANCO, _px(0.38 * e))
-        x += larg + int(8 * e)
-    return 0, y - int(24 * e), x, H
+        larg = max(lado, int(f.getlength(nome)) + 2)
+        if x + larg + margem > W - int(270 * k):           # não chega ao minimapa
+            break
+        itens.append((x, nome, s["recorte"]))
+        x += larg + int(12 * k)
+    if not itens:
+        return None
+    tela = cartao(x, topo + lado + int(28 * k), k, "SINAIS")
+    d = ImageDraw.Draw(tela)
+    for x, nome, recorte in itens:
+        rec = cv2.resize(recorte, (lado, lado), interpolation=cv2.INTER_AREA)
+        tela.paste(Image.fromarray(rec[:, :, ::-1]), (x, topo))
+        d.rectangle([x, topo, x + lado - 1, topo + lado - 1], outline=P_GRUPO["sinais"], width=max(1, int(2 * k)))
+        d.text((x, topo + lado + int(5 * k)), nome, font=f, fill=P_BRANCO)
+    return colar(img, tela, int(12 * k), H - tela.height - int(12 * k))
 
 
 class MemoriaSinais:
@@ -969,7 +1009,8 @@ class MemoriaSinais:
     def atualizar(self, frame, sinais, t):
         H, W = frame.shape[:2]
         for i, bb in enumerate(sinais.get("bb", [])):
-            nome = NOME_PT.get(_get(sinais, "tipo", i, "sinal"), _get(sinais, "tipo", i, "sinal"))
+            tipo = _get(sinais, "tipo", i, "sinal")
+            nome = textos.CLASSES.get(tipo, tipo)
             if nome.startswith("Sinal"):   # só a categoria: não vale a pena guardar
                 continue
             n, tu = self._contagem.get(nome, (0, None))
