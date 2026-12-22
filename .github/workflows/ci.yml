@@ -35,8 +35,10 @@ jobs:
             sleep 5
           done
           docker compose --profile simulado --profile verificar logs --tail 60 simulador percecao sensores
+          t0=$(date +%s); docker compose --profile verificar stop sensores; t=$(( $(date +%s) - t0 ))
+          echo "o nó dos sensores parou em $t s"
           docker compose --profile simulado --profile verificar down
-          test "$ok" = 1 && test "$vigia" = 1
+          test "$ok" = 1 && test "$vigia" = 1 && test "$t" -lt 15
       - name: URDF comum com as poses do .env
         run: |
           docker compose --profile urdf up -d carro

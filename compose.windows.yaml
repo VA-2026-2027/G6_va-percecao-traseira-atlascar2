@@ -89,7 +89,7 @@ services:
     <<: *ros
     profiles: [gravar, verificar]
     command: >
-      ros2 run va_g06 sensores --ros-args -r __ns:=/${GRUPO:-g06} -p grupo:=${GRUPO:-g06}
+      /ws/install/va_g06/lib/va_g06/sensores --ros-args -r __ns:=/${GRUPO:-g06} -p grupo:=${GRUPO:-g06}
       -p esperados:=${SENSORES:-camara,gnss,can,encoder,lidar,percecao}
 
   foxglove:
