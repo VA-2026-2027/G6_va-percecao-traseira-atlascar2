@@ -19,6 +19,9 @@
 # No carro, tudo:  docker compose --profile sensor --profile gnss --profile lidar --profile gravar up
 # Com GPU NVIDIA:  docker compose -f compose.yaml -f compose.gpu.yaml ... up
 
+# Os nós arrancam pelo executável e não com "ros2 run", que não lhes passa o sinal de paragem do
+# Docker: cada Ctrl+C esperava os 30 s do stop_grace_period (o "ros2 launch" passa-o)
+
 x-ros: &ros
   build:
     context: .
@@ -115,7 +118,7 @@ services:
   localizacao:                # ESKF 3D em tempo real -> /localizacao/eskf3d (+ /odom) e TF map -> base_link
     <<: *g07
     command: >
-      ros2 run va_g07 eskf3d_no --ros-args
+      /ws/install/va_g07/lib/va_g07/eskf3d_no --ros-args
       --params-file /ws/install/va_g07/share/va_g07/config/params.yaml
       -p publicar_tf:=true -p frame_local:=map
 
@@ -125,7 +128,7 @@ services:
     profiles: [lidar]
     restart: unless-stopped
     command: >
-      ros2 run velodyne_driver velodyne_driver_node --ros-args
+      /opt/ros/jazzy/lib/velodyne_driver/velodyne_driver_node --ros-args
       -p model:=VLP16 -p rpm:=600.0 -p frame_id:=velodyne
       -p device_ip:=${VELODYNE_IP:-192.168.1.201} -p port:=2368
 
@@ -151,7 +154,7 @@ services:
   planeador:                  # comum a todos: grelha_local -> caminho_local + estado
     <<: *ros
     command: >
-      ros2 run va_planeamento local_astar --ros-args -r __ns:=/${GRUPO:-g06}
+      /ws/install/va_planeamento/lib/va_planeamento/local_astar --ros-args -r __ns:=/${GRUPO:-g06}
       --params-file /ws/install/va_g06/share/va_g06/config/params.yaml
 
   # ----------------------------------------------------------------- gravação e visualização
@@ -165,7 +168,6 @@ services:
       -e "^/(atlascar2/(camera_tras/(image_raw/compressed|camera_info)|velocidade|marcha_atras|pisca)|velodyne_packets|novatel/oem7/.*|can/.*|encoder/.*|localizacao/.*|${GRUPO:-g06}/(?!visualizacao/).*|tf|tf_static)$$"'
 
   sensores:                   # vigia: avisa logo no terminal se um sensor não enviar nada ou se calar
-                              # (sem "ros2 run", que não passa o sinal de paragem do Docker ao nó)
     <<: *ros
     profiles: [gravar, verificar]
     command: >
