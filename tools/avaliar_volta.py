@@ -12,7 +12,7 @@ com uma REFERÊNCIA:
 Só contam objetos com pelo menos --alt_min píxeis de altura (ao longe nem um humano
 os anota com segurança). Emparelhamento por IoU >= 0,5 (percecao/avaliacao.py).
 
-  python tools/avaliar_volta.py data/passeio_20261120_091854/rgb_camara_traseira.mp4
+  python tools/avaliar_volta.py data/cache/g06_atlascar2_20261221_112741_percurso1_0.avi
   python tools/avaliar_volta.py <video> --gt resultados/avaliacao_volta/gt_manual.json
 
 Saída em resultados/avaliacao_volta/: imagens/ (as N imagens), gt_referencia.json,
@@ -62,16 +62,17 @@ def main():
     os.makedirs(os.path.join(a.saida, "imagens"), exist_ok=True)
     cap = cv2.VideoCapture(a.video)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    alvos = np.linspace(a.aquecer * 2 + 1, total - 1, a.n).astype(int)
+    passo = 2 if cap.get(cv2.CAP_PROP_FPS) > 20 else 1        # 15 imagens/s, como no carro
+    alvos = np.linspace(a.aquecer * passo + 1, total - 1, a.n).astype(int)
 
     pred, imgs = [], []
     for k, f in enumerate(alvos):
         pipe = Pipeline(Config(modelo="modelos/yolo11m.pt", imgsz=1280,
                                estabilizar=not a.sem_estabilizar), log=lambda *x: None)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(f) - 2 * a.aquecer)
-        for j in range(a.aquecer + 1):        # 1 em cada 2 (15 fps, como no carro)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(f) - passo * a.aquecer)
+        for j in range(a.aquecer + 1):
             ok, fr = cap.read()
-            if j < a.aquecer:
+            if j < a.aquecer and passo == 2:
                 cap.read()
             res = pipe.processar(fr, j / 15.0)
         nome = f"{k:03d}_f{f}.jpg"

@@ -34,7 +34,7 @@ def main():
                     help="objetivo do A* no base_link (m): faixa da esquerda, 20 m atrás")
     ap.add_argument("--modelo", default="modelos/yolo11m.pt")
     ap.add_argument("--imgsz", type=int, default=1280)
-    ap.add_argument("--saida", default="docs/img/grelha_instantes.png")
+    ap.add_argument("--saida", default="resultados/grelha_instantes.png")
     ap.add_argument("--aquecimento", type=int, default=150,
                     help="começa N imagens antes do 1.º instante (o rastreio precisa de algumas)")
     a = ap.parse_args()
