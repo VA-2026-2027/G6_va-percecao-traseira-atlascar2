@@ -10,7 +10,7 @@ GNSS/INS do carro, em ROS 2 (Jazzy) e Docker, e tem uma aplicação para analisa
 - **Avisa** de um veículo demasiado perto, no ângulo morto ou em rota de colisão.
 - **Ajuda em duas manobras:** mudar de faixa e estacionar em marcha-atrás.
 
-![Volta de 21/12/2026: fila estacionada, veículo atrás com guias de abrandamento, e estacionamento](docs/img/demo.gif)
+![Volta de 21/12/2026: fila estacionada, veículo atrás com guias de abrandamento, e estacionamento](docs/img/demo.webp)
 
 *Volta de 21/12/2026, com as matrículas desfocadas.*
 
