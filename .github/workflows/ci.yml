@@ -39,7 +39,7 @@ jobs:
           test "$ok" = 1 && test "$vigia" = 1
       - name: Paragem dos nós (Ctrl+C no carro não pode ficar à espera)
         run: |
-          nos="planeador localizacao velodyne sensores"
+          nos="planeador localizacao encoder velodyne sensores"
           dc="docker compose --profile gnss --profile lidar --profile verificar"
           $dc up -d $nos
           sleep 8

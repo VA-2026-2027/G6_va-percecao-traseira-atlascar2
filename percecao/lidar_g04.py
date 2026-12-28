@@ -54,13 +54,18 @@ def _importar_g04():
 
             def __getattr__(self, nome):
                 return _Qualquer
+
+        def atributo(nome):
+            if nome.startswith("__"):          # __file__, __path__...: o torch e o inspect leem-nos
+                raise AttributeError(nome)
+            return _Qualquer
         for nome in ("rclpy", "rclpy.node", "rclpy.qos", "rclpy.time", "rcl_interfaces",
                      "rcl_interfaces.msg", "sensor_msgs", "sensor_msgs.msg", "sensor_msgs_py",
                      "sensor_msgs_py.point_cloud2", "std_msgs", "std_msgs.msg", "tf2_ros",
                      "visualization_msgs", "visualization_msgs.msg"):
             if nome not in sys.modules:
                 mod = types.ModuleType(nome)
-                mod.__getattr__ = lambda n, _Q=_Qualquer: _Q
+                mod.__getattr__ = atributo
                 sys.modules[nome] = mod
         sys.modules["sensor_msgs_py"].point_cloud2 = sys.modules["sensor_msgs_py.point_cloud2"]
         sys.modules["rclpy"].node = sys.modules["rclpy.node"]

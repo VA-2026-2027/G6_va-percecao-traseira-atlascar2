@@ -62,11 +62,19 @@ def configurar(interface, bitrate):
     return subprocess.run(['can_interface.sh', str(bitrate), 'forcar'], capture_output=True, text=True).returncode == 0
 
 
+def nome_interface(omissao):
+    """A interface que o can_interface.sh configurou (pode não ser a can0)."""
+    try:
+        return Path('/tmp/can_if').read_text().strip() or omissao
+    except OSError:
+        return omissao
+
+
 def procurar_bitrate(interface):
     for br in BITRATES:
         if not configurar(interface, br):
             sys.exit('Não consegui configurar a interface (ver mensagens do can_interface.sh).')
-        s = abrir(interface)
+        s = abrir(nome_interface(interface))
         n = sum(len(v) for v in capturar(s, 1.5, mostrar=False).values())
         s.close()
         print(f'  {br:>7} bit/s: {n} tramas')
@@ -166,7 +174,7 @@ def main():
     elif subprocess.run(['can_interface.sh']).returncode:
         sys.exit(1)
 
-    s = abrir(interface)
+    s = abrir(nome_interface(interface))
     print('\n=== Tráfego no barramento (2 s)')
     geral = capturar(s, 2)
     if not geral:

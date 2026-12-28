@@ -9,6 +9,7 @@ o desenho) está em reconstrucao.py.
 """
 import math
 
+import numpy as np
 from geometry_msgs.msg import Point, Point32, PoseStamped, Vector3
 from nav_msgs.msg import Path
 from std_msgs.msg import ColorRGBA
@@ -150,8 +151,7 @@ def seguranca(res, header):
     est = res.get("estac") or {}
     if est.get("ativo"):              # o assistente de estacionamento mede melhor (câmara + LiDAR)
         msg.marcha_atras = True
-        d = est.get("d_toque") if est.get("d_toque") is not None else est.get("d_min")
-        msg.espaco_livre_atras = _f(d)
+        msg.espaco_livre_atras = _f(est.get("d_min"))
     msg.ttc_marcha_atras = _f(seg.get("ttc_marcha_atras"), INF)
     msg.vel_ego = _f(seg.get("v_ego"))
     msg.fonte_velocidade = seg.get("fonte_vel") or ""
@@ -270,10 +270,11 @@ def manobras(res, header):
                                         pontos=_pontos3(list(zip(c["x"], c["y"])))))
         if c is esc:
             msg.escolhida = i
-            for x, y in zip(c["x"], c["y"]):
+            rumo = np.arctan2(np.gradient(c["y"]), np.gradient(c["x"]))
+            for x, y, a in zip(c["x"], c["y"], rumo):
                 ps = PoseStamped(header=header)
                 ps.pose.position.x, ps.pose.position.y = float(x), float(y)
-                ps.pose.orientation.w = 1.0
+                ps.pose.orientation.z, ps.pose.orientation.w = math.sin(a / 2), math.cos(a / 2)
                 caminho.poses.append(ps)
     return msg, caminho
 

@@ -28,6 +28,17 @@ def pesos_normais(engine):
     return None
 
 
+def opcoes(dispositivo=None):
+    """Opções do YOLO (.pt) para este computador: numa GPU NVIDIA corre em 16 bits (na volta de 21/12, 17 ms
+    por imagem em vez de 27, e 927 de 935 objetos iguais)."""
+    import torch
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+    op = {} if dispositivo in (None, "") else {"device": dispositivo}
+    if str(dispositivo).lower() != "cpu" and torch.cuda.is_available():
+        op.update({"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True})
+    return op
+
+
 def gerar(modelo, saida, imgsz=1280, imagem=(1280, 720)):
     """Compila o modelo e devolve o caminho do .engine."""
     from ultralytics import YOLO

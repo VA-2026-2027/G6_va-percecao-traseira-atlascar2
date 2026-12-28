@@ -46,6 +46,7 @@ class NoReacao(Node):
         P("pisca_topic", "/atlascar2/pisca")
         P("retencao_s", 1.0)
         P("timeout_s", 1.5)
+        P("arranque_s", 60.0)       # s — ao arrancar, espera isto pela 1.ª mensagem antes de avisar
         P("dist_parar", 1.0)        # m — marcha-atrás: parar
         P("dist_abrandar", 2.5)     # m — marcha-atrás: abrandar
         P("dist_peao", 4.0)         # m — marcha-atrás: peão no corredor
@@ -59,7 +60,7 @@ class NoReacao(Node):
         self.pisca = ""
         self.ultimo_seg = None
         self.ultimos_agentes = None
-        self.t_ultimo = 0.0
+        self.t_ultimo = time.monotonic() + float(g("arranque_s"))   # a carregar os modelos
         self.ativos = {}            # comando -> (nivel, motivo, t_ultimo_visto)
         self._ultimo_texto = None
 
@@ -91,7 +92,7 @@ class NoReacao(Node):
 
     def _vigiar(self):
         """Sem dados há demasiado tempo -> avisa (a câmara/perceção pode ter caído)."""
-        if self.t_ultimo and time.monotonic() - self.t_ultimo > self.timeout:
+        if time.monotonic() - self.t_ultimo > self.timeout:
             self._ativar("SEM_DADOS_CAMARA", "atencao", "perceção traseira sem dados")
             self._publicar(None)
 
@@ -112,7 +113,8 @@ class NoReacao(Node):
         for lado, estado in (("esquerda", s.mudar_esquerda), ("direita", s.mudar_direita)):
             if self.pisca == lado and estado != "livre":
                 nivel = "perigo" if estado == "ocupado" else "atencao"
-                motivo = "faixa ocupada" if estado == "ocupado" else "linha contínua"
+                motivo = {"ocupado": "faixa ocupada", "incerto": "não se vê uma faixa desse lado"}.get(
+                    estado, "linha contínua")
                 self._ativar(f"NAO_MUDAR_{lado.upper()}", nivel, f"não mudar para a {lado}: {motivo}")
         # 3) avisos da perceção
         for a in s.avisos:
@@ -125,7 +127,7 @@ class NoReacao(Node):
         est = self.ultimo_estac
         est = est[0] if est is not None and time.monotonic() - est[1] <= self.timeout else None
         if est is not None and est.ativo:
-            d = est.distancia_toque if math.isfinite(est.distancia_toque) else est.distancia_minima
+            d = est.distancia_minima
             if est.nivel == "vermelho":
                 self._ativar("PARAR_MARCHA_ATRAS", "perigo", f"obstáculo a {d:.1f} m")
             elif est.nivel == "amarelo":

@@ -50,12 +50,16 @@ def main():
 
     s = abrir_socket(interface, sinal)
     tam_anc = socket.CMSG_SPACE(struct.calcsize('@ll'))
-    n, ultimo_log = 0, None
+    n, ultimo_log, calado = 0, None, 0
     try:
         while rclpy.ok():
             try:
                 frame, anc, _, _ = s.recvmsg(16, tam_anc)
             except socket.timeout:
+                calado += 1
+                if n == 0 and calado % 20 == 0:                     # cada 10 s
+                    log.warn(f'{interface} ativa, mas sem nenhuma mensagem de direção '
+                             '(ignição ligada? CAN-H/CAN-L? CAN_BITRATE?)')
                 if n and ultimo_log != -1:
                     log.warn('Sem mensagens de direção há 0,5 s')
                     ultimo_log = -1

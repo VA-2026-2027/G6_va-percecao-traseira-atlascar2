@@ -181,8 +181,10 @@ class Votacao:
 
 class ReconhecedorSinais:
     def __init__(self, det_pt, cls_pt=None, pt_pt=None, conf=0.50, imgsz=1280,
-                 conf_cls=0.50, conf_pt=0.80, margem=0.15):
+                 conf_cls=0.50, conf_pt=0.80, margem=0.15, dispositivo=None):
         from ultralytics import YOLO
+        from .acelerar import opcoes
+        self.op = opcoes(dispositivo)
         self.det = YOLO(det_pt)
         self.cls = YOLO(cls_pt) if cls_pt and Path(cls_pt).is_file() else None
         self.pt = YOLO(pt_pt) if pt_pt and Path(pt_pt).is_file() else None
@@ -213,7 +215,7 @@ class ReconhecedorSinais:
 
     def _ler(self, frame):
         """Deteções com o recorte e as 5 classes mais prováveis de cada classificador."""
-        r = self.det.predict(frame, imgsz=self.imgsz, conf=self.conf, verbose=False)[0]
+        r = self.det.predict(frame, imgsz=self.imgsz, conf=self.conf, verbose=False, **self.op)[0]
         h, w = frame.shape[:2]
         out = []
         for b in (r.boxes if r.boxes is not None else []):
@@ -227,10 +229,10 @@ class ReconhecedorSinais:
         recs = [d["rec"] for d in out]
         top = lambda p: zip(p.probs.top5, p.probs.top5conf)
         if recs and self.cls is not None:
-            for d, q in zip(out, self.cls.predict(recs, imgsz=64, verbose=False)):
+            for d, q in zip(out, self.cls.predict(recs, imgsz=64, verbose=False, **self.op)):
                 d["g"] = [(self._indice_gtsrb(int(i)), float(c)) for i, c in top(q)]
         if recs and self.pt is not None:
-            for d, q in zip(out, self.pt.predict(recs, imgsz=64, verbose=False)):
+            for d, q in zip(out, self.pt.predict(recs, imgsz=64, verbose=False, **self.op)):
                 d["p"] = [(self._codigo_pt(int(i)), float(c)) for i, c in top(q)]
         return out
 

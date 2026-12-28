@@ -8,7 +8,8 @@ float32 distancia_minima  # m: distancia de seguranca usada (regra dos 2 s ou fi
 float32 ttc_atras         # s (+inf se nao se aproxima)
 float32 vel_aproximacao   # m/s (NaN se desconhecida)
 
-# mudanca de faixa (lado do CARRO): livre | ocupado | proibido
+# mudanca de faixa (lado do CARRO): livre | ocupado | proibido |
+# incerto (ninguem ao lado, mas nao se viu la uma linha tracejada: pode nao haver faixa)
 string mudar_esquerda
 string mudar_direita
 

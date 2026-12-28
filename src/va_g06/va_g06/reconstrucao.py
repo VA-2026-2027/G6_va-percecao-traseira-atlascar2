@@ -151,7 +151,7 @@ def seguranca(msg_seg, res, msg_pav=None):
         if melhor is not None:
             _, grupo, i = melhor
             gr = res[grupo]
-            seg["seguidor"] = dict(grupo=grupo, i=i, d=gr["dist"][i], ttc=gr["ttc"][i],
+            seg["seguidor"] = dict(grupo=grupo, i=i, d=d_atras, ttc=gr["ttc"][i],
                                    vrel=gr["vrel"][i], cortada=gr["cortada"][i])
     return seg
 
@@ -212,7 +212,7 @@ def manobras(msg, camara_xy=(-0.5, 0.0)):
             lados[lado] = ("livre", "")
         else:
             motivo = next((c["motivo"] for c in do_lado if c["motivo"]), "")
-            lados[lado] = ("proibido" if motivo == "linha continua" else "ocupado", motivo)
+            lados[lado] = ({"linha continua": "proibido", "faixa nao vista": "incerto"}.get(motivo, "ocupado"), motivo)
     return {"ativo": True, "candidatas": cands, "escolhida": esc, "lados": lados,
             "fonte_estrada": msg.fonte_estrada, "camara_xy": tuple(camara_xy),
             "estrada": np.zeros((0, 2))}

@@ -9,6 +9,15 @@ DEV="${OEM7_DEVICE:-}"
 BAUD="${OEM7_BAUD:-115200}"
 export NOVATEL_OEM7_DRIVER_PARAM_OVERRIDES_PATH="${NOVATEL_OEM7_DRIVER_PARAM_OVERRIDES_PATH:-/usr/local/bin/oem7_overrides.yaml}"
 
+# primeira porta USB/série que não seja a do encoder (Arduino)
+outra_porta() {
+    local encoder p
+    encoder="$(readlink -f /dev/serial/by-id/*mEDBG* /dev/serial/by-id/*[Aa]rduino* 2>/dev/null)"
+    for p in /dev/ttyACM* /dev/ttyUSB*; do
+        [ -e "$p" ] && ! grep -qxF "$p" <<< "$encoder" && echo "$p" && return
+    done
+}
+
 if [ -n "$IP" ]; then
     LAUNCH=oem7_net.launch.py
     ARGS=("oem7_ip_addr:=$IP")
@@ -20,7 +29,7 @@ else
         echo "[oem7] A procurar o recetor em USB/série (até 30 s)..."
         for _ in $(seq 1 30); do
             DEV="$(ls -d /dev/serial/by-id/*[Nn]ov[Aa][Tt]el* 2>/dev/null | head -n1)"
-            [ -z "$DEV" ] && DEV="$(ls /dev/ttyACM* /dev/ttyUSB* 2>/dev/null | head -n1)"
+            [ -z "$DEV" ] && DEV="$(outra_porta)"
             [ -n "$DEV" ] && break
             sleep 1
         done

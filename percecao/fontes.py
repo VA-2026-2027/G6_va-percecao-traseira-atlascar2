@@ -360,25 +360,12 @@ def _extras_em_dia(mcap_path, avi):
 
 def _frames_do_mcap(mcap_path, topico):
     from mcap_ros2.reader import read_ros2_messages
+
+    from .imagem import descodificar
     ant = None
     for m in read_ros2_messages(mcap_path, topics=[topico]):
         msg = m.ros_msg
-        tipo = m.schema.name
-        if tipo.endswith("CompressedImage"):
-            buf = np.frombuffer(bytes(msg.data), dtype=np.uint8)
-            img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        else:
-            h, w = int(msg.height), int(msg.width)
-            data = np.frombuffer(bytes(msg.data), dtype=np.uint8)
-            enc = getattr(msg, "encoding", "rgb8")
-            if enc in ("rgb8", "bgr8"):
-                img = data.reshape(h, w, 3)
-                if enc == "rgb8":
-                    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-            elif enc == "mono8":
-                img = cv2.cvtColor(data.reshape(h, w), cv2.COLOR_GRAY2BGR)
-            else:
-                img = data.reshape(h, w, -1)[:, :, :3]
+        img = descodificar(msg)
         # log_time é um datetime no mcap_ros2; log_time_ns é o inteiro (ns)
         t = getattr(m, "log_time_ns", None)
         t = t / 1e9 if t is not None else None

@@ -643,7 +643,7 @@ P_GRUPO = {"veic": (30, 160, 255), "duas_rodas": (255, 128, 0), "peoes": (255, 2
            "sinais": (220, 60, 220)}
 P_ESTADO = {"ok": ("SEGURO", UA_VERDE), "atencao": ("PERTO", P_AMBAR),
             "perigo": ("PERIGO", P_VERMELHO), "livre": ("LIVRE", P_CINZA)}
-P_MUDAR = {"livre": UA_VERDE, "proibido": P_AMBAR, "ocupado": P_VERMELHO}
+P_MUDAR = {"livre": UA_VERDE, "proibido": P_AMBAR, "ocupado": P_VERMELHO, "incerto": P_CINZA}
 
 
 @lru_cache(maxsize=32)

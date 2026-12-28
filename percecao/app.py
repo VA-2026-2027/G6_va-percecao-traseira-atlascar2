@@ -17,6 +17,7 @@ import time
 
 import numpy as np
 
+from . import manobras
 from .graficos import desenhar as desenhar_graficos
 from .pipeline import Config, Pipeline
 
@@ -248,7 +249,13 @@ def _resumo(stats):
         for lado in ("esq", "dir"):
             m = [s.get(f"mudar_{lado}") for s in stats]
             print(f"  mudar p/ {'esquerda' if lado == 'esq' else 'direita '}: " + " · ".join(
-                f"{k} {100 * m.count(k) / n:.0f}%" for k in ("livre", "proibido", "ocupado")))
+                f"{k} {100 * m.count(k) / n:.0f}%" for k in manobras.ESTADOS_LADO))
+        man = manobras.resumo(stats)
+        if man:
+            print(f"Mudança de faixa: {man['ciclos']} ciclos com candidatas, {man['com_valida']:.0f}% com alguma válida"
+                  + (f" | faixa medida: {man['larg_faixa']:.2f} m" if man["larg_faixa"] else ""))
+            print("  ciclos com candidatas invalidadas por: "
+                  + (" · ".join(f"{f} {v:.0f}%" for f, v in man["invalidadas"].items()) or "nada"))
         nal = sum(1 for s in stats if s.get("alertas"))
         print(f"Frames com avisos: {nal} ({100 * nal / n:.0f}%)")
     riscos = sum(1 for s in stats if s["risco"])

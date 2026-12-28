@@ -18,7 +18,7 @@ marcha-atrás, mudança de faixa com trajetórias candidatas, minimapa e mapa da
 | | |
 |---|---|
 | **Sensor** | Orbbec Astra Pro (RGB-D), USB; cor 1280×720 a 15 fps (`usb_cam`), profundidade pelo driver Orbbec |
-| **Posição no carro** | `camera_tras_link`, traseira, a olhar para trás: x = −0,50 m (provisório), y = 0, z = 1,45 m (medido), yaw = π em relação ao `base_link` (valores no `.env`) |
+| **Posição no carro** | `camera_tras_link`, traseira, a olhar para trás: na volta de 21/12, x = −1,26 m, y = −0,63 m, z = 1,72 m em relação ao `base_link`, medida com `tools/calibrar_montagem.py` (valores no `.env`) |
 | **Driver ROS 2** | `ros-jazzy-usb-cam` (cor); `OrbbecSDK_ROS2` (profundidade, `Dockerfile.rgbd`) |
 | **Saídas** | `/g06/grelha_local`, `/g06/percecao/*`, `/g06/visualizacao/*`, `/g06/reacao/*`, `/g06/caminho_local`, `/g06/estado`, `/g06/trajetoria`, `/g06/candidatas` |
 | **Parceiros (parte 2)** | G7: `/localizacao/eskf3d/odom`, `/localizacao/eskf3d`, `/can/steering_angle` · G04: `/g04/classificacao`, `/g04/obstaculos` |
@@ -94,7 +94,7 @@ A pose da câmara vem do `/tf_static` (URDF); sem TF usa-se o parâmetro `pose_c
 à estrada (|y| ≤ 5,25 m). O que a câmara não vê não conta como livre (`desconhecido_livre: false`).
 Se o caminho chega à faixa pedida, a mudança é possível; se não chega ou o estado é `BLOQUEADO`, é
 insegura. A perceção publica também a decisão direta em `/g06/percecao/seguranca`
-(`mudar_esquerda` / `mudar_direita`: livre, ocupado ou proibido por linha contínua).
+(`mudar_esquerda` / `mudar_direita`: livre, ocupado, proibido por linha contínua ou incerto).
 
 ## Parte 2: integração com o G7 e o G04
 
@@ -139,7 +139,7 @@ referencial do G04), o Velodyne e a câmara com as poses do `.env`, a IMU e a an
 | Objeto que só o LiDAR vê | entra como obstáculo (`lidar_veic`, `lidar_peao`), com seguimento próprio (ID, velocidade, TTC) | fora dos 66° da câmara, contraluz, noite |
 | "Peão" do LiDAR que a câmara devia ver e não vê | passa a obstáculo ao fim de 8 imagens (~0,5 s): sem avisos de peão, mas o estacionamento conta com ele pela nuvem. Só com a imagem clara (nível médio ≥ 40) | o G04 classifica pelas dimensões e postes ou pilaretes passam por peões; de noite o YOLO falha pessoas |
 | Objeto da câmara que o G04 não classificou, mas onde há pontos do LiDAR | distância do **LiDAR**, pelo grupo de pontos dentro da caixa que bate com a distância da câmara | o G04 junta ou rejeita pelas dimensões os carros estacionados em fila |
-| Objeto que só a câmara vê, dentro da zona do LiDAR | fica, com menos confiança: os avisos precisam de 3 confirmações em vez de 2 | pode ser um falso positivo da câmara |
+| Objeto que só a câmara vê, dentro da zona do LiDAR | fica, com menos confiança: o perigo precisa de 5 confirmações seguidas em vez de 3 | pode ser um falso positivo da câmara |
 
 A associação (`percecao/fusao_lidar.py`) projeta as caixas do LiDAR na imagem, compensa o
 movimento do carro entre os dois instantes e emparelha por sobreposição horizontal e diferença de
@@ -308,7 +308,12 @@ resto, uma primeira estimativa da rotação, com a mesma navegação e sem as co
 - **invalidação:** os veículos e duas rodas de trás (câmara e LiDAR), previstos a velocidade
   constante. Uma candidata é inválida se se cruza com um deles, se deixa menos de 1 s a quem vem na
   faixa de destino, ou se atravessa uma linha contínua;
-- **escolha:** a válida com menor aceleração lateral; com o pisca, a do lado pedido.
+- **escolha:** a válida com menor aceleração lateral; com o pisca, a do lado pedido (se não der, ficar);
+- **sem piscar:** um lado fecha logo, mas só volta a livre ao fim de 0,7 s seguidos sem ninguém: um veículo que
+  falha numa ou duas imagens não abre a faixa a quem vai mudar;
+- **há mesmo faixa?** não vir ninguém não chega, porque ao lado pode só haver o passeio. Um lado só é *livre* se a
+  câmara lá viu uma linha tracejada branca durante 2 s, nos últimos 5 s; senão fica *incerto*. As linhas amarelas
+  junto ao passeio não contam, e com veículos parados nesse lado fica *ocupado*, também nos intervalos da fila.
 
 O estado `mudar_esquerda`/`mudar_direita` de `/g06/percecao/seguranca` passa a vir das
 candidatas; `/g06/trajetoria` tem a escolhida e `/g06/candidatas` todas, para o RViz.
@@ -323,8 +328,34 @@ dois troços de estrada:
   por isso as candidatas quase não correram. É o que a velocidade do G7 resolve.
 
 A volta 5 é urbana e quase sem ultrapassagens, por isso serve para verificar que não há avisos
-falsos, não para medir mudanças de faixa reais. Essa validação fica para a volta com os três
-sensores.
+falsos, não para medir mudanças de faixa reais.
+
+**Validação na volta de 21/12** (`g06_atlascar2_20261221_112741_percurso1`, câmara do G6 + LiDAR do G04 + velocidade
+da NovAtel do G7), com candidatas em 5913 das 9894 imagens:
+
+| | |
+|---|---|
+| Ciclos com pelo menos uma candidata válida | 100 % (ficar na faixa nunca é invalidado) |
+| Ciclos com candidatas invalidadas por: | faixa não vista 56 %, veículo da câmara (G6) 47 %, linha contínua 23 %, LiDAR (G04) 16 %, parados ao lado 13 % |
+| Esquerda | livre 21 %, ocupado 38 %, proibido 19 %, incerto 21 % |
+| Direita | livre 1 %, ocupado 46 %, proibido 9 %, incerto 44 % |
+| Largura da faixa medida pela câmara | 3,39 m (mediana de 333 imagens com as duas linhas; os 3,5 m só servem até haver medida) |
+
+![Candidatas em quatro instantes: a verde a escolhida, a cinzento as válidas, a vermelho as inválidas](docs/img/manobras.jpg)
+
+- **De onde vem a estrada:** das linhas que a câmara vê, porque não havia rota gravada. A do GNSS teria um erro
+  grande demais para escolher a faixa: na volta nunca houve RTK, e o desvio-padrão dado pelo recetor foi de
+  0,4 m (latitude) e 0,3 m (longitude) em mediana, mas de 12 a 15 m entre os 40 e os 80 s, à saída do edifício.
+- **Certo**, visto nas imagens: a fila estacionada à direita (2:05), a segunda faixa da rotunda (4:19), o passeio que
+  fica *incerto* em vez de livre (6:13) e a linha contínua (8:07). Dos 23 períodos em que a esquerda
+  ficou *livre*, vistos um a um, havia sempre estrada desse lado.
+- **Errado:** a direita esteve *livre* 5,5 s, dos quais 1,6 s aos 215–219 s por causa de uma linha gasta a
+  1,5 m do lancil, onde não cabe uma faixa. O LiDAR toma por veículo a decoração da rotunda (4:17) e as grades (8:07):
+  dá *ocupado* sem lá haver carro, um erro para o lado seguro.
+- **Não se vê para a frente:** com um sentido para cada lado, *esquerda livre* diz que há faixa e que ninguém vem de
+  trás; quem vem em sentido contrário não aparece numa câmara traseira.
+- **Falta:** a volta não tem mudanças de faixa feitas de propósito nem pisca gravado, por isso a escolhida foi sempre
+  ficar. A decisão de cada lado está validada; a manobra completa ainda não.
 
 ### Tópicos novos
 
@@ -360,6 +391,11 @@ BAG=g06_atlascar2_<data>_<hora>_<percurso> docker compose --profile reproduzir u
   parado dos 72 aos 157 s. O limite do encoder (30 s) e o do CAN são provisórios, por falta de gravação.
 - A ligação aos sensores está no `.env`: `OEM7_*` (recetor), `CAN_*` (CAN e ângulo de direção,
   calibrados pelo G7), `ENCODER_*`, `VELODYNE_IP` e `ROTA`.
+- **Encoder e CAN arrancam sempre com o GNSS** (perfil `gnss`) e procuram-se sozinhos, também com adaptadores
+  USB pelo meio. O encoder é a porta série que escreve `position = N` (a do recetor, `OEM7_DEVICE`, nunca é
+  lida); o CAN é a `can0` ou, se não existir, a primeira interface CAN. Se faltar algum,
+  `docker compose logs encoder can` diz porquê: cabo, módulo do Ubuntu (`sudo modprobe usb_8dev`), ignição ou baud.
+  Com tudo a correr, `docker compose exec driver verificar.sh` mostra as portas e se há mensagens.
 - Num bag só com os sensores do G7 (sem `/localizacao/*`), o ESKF corre ao lado:
   `docker compose up localizacao` noutro terminal. No bag do G04 (só o LiDAR, com uma pose
   provisória no `/tf_static`): `TOPICOS=/velodyne_packets` no `.env` e `docker compose up carro`
@@ -536,7 +572,8 @@ Medido na volta de 21/12, a 1280 px, num portátil com RTX 5060:
 
 | Modelo | Tempo por imagem | Resultado na volta |
 |---|---|---|
-| YOLO11m (o usado) | 23,5 ms | 17 avisos, todos reais |
+| YOLO11m, 32 bits | 23,5 ms | 17 avisos, todos reais |
+| YOLO11m, 16 bits (o que se usa numa placa NVIDIA) | 17 ms (noutra medição, em que o de 32 bits levou 27 ms) | os mesmos 17 avisos |
 | YOLO26m | 24,6 ms | os mesmos 17 avisos |
 | YOLO11m em TensorRT, 16 bits | 7,7 ms | os mesmos 17 avisos |
 
@@ -682,7 +719,7 @@ Um veículo que só o LiDAR vê conta como obstáculo, mas só como seguidor ou 
 viu a andar há menos de 2 s, ou se a imagem estiver escura. Um carro cortado pela borda da imagem parece
 acompanhar-nos mesmo que esteja estacionado: vale o movimento medido enquanto se via inteiro. Ao longe, na
 nossa faixa, um veículo novo só conta depois de andarmos 8 m com ele lá. Um peão que fica para trás também
-não dá aviso. As distâncias são ao para-choques. Para
+não dá aviso. As distâncias dos avisos e o TTC são ao para-choques, não à câmara. Para
 mudar de faixa, um veículo ao lado com TTC ≤ 4 s já torna a manobra insegura. A distância mínima ao
 veículo de trás é a regra dos 2 segundos com a velocidade dele (pelo menos 3 m); sem velocidade
 nenhuma, 10 m. Sem GPU: `yolo11n.pt` a 640 px.
@@ -739,7 +776,7 @@ clique salta para esse instante; **espaço** reproduzir/pausa,
 | `main.py` | ponto de entrada da aplicação fora de linha |
 | `modelos/` | modelos de sinais treinados pelo grupo (Git LFS); os YOLO base descarregam-se automaticamente |
 | `treino/` | treino dos modelos de sinais |
-| `tools/` | calibração da câmara e do Velodyne no carro (`calibrar_montagem.py`), verificação de um bag acabado de gravar (`verificar_gravacao.py`), resultados do G04 sem ROS num bag (`lidar_g04_offline.py`), conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras, atalho da aplicação |
+| `tools/` | calibração da câmara e do Velodyne no carro (`calibrar_montagem.py`), verificação de um bag acabado de gravar (`verificar_gravacao.py`), resultados do G04 sem ROS num bag (`lidar_g04_offline.py`), conversão de vídeo para bag MCAP (`video_para_mcap.py`), métricas na volta real (`avaliar_volta.py`), anotação manual (`anotar.py`), figuras (`figura_manobras.py`: candidatas sobre dados reais), atalho da aplicação |
 | `va_datasets/` | desenhos dos sinais portugueses (com créditos) e métricas dos treinos; GTSRB, GTSDB e Argoverse descarregam-se com `treino/dados_sinais.py` e `tools/descarregar_argoverse.py` |
 | `entrega/` | documentos da Parte 1: plano de projeto, relatório e apresentação |
 | `docs/img/` | figuras do README |
@@ -747,7 +784,7 @@ clique salta para esse instante; **espaço** reproduzir/pausa,
 | `data/` | gravações (bags MCAP e vídeos) e a cache da aplicação; não vão para o GitHub ([Dados](#dados)) |
 | `resultados/` | uma pasta por análise da aplicação fora de linha (gerada, não vai para o GitHub) |
 | `.devcontainer/` | ambiente de desenvolvimento do VS Code na mesma imagem Docker |
-| `.github/workflows/ci.yml` | integração contínua: constrói a imagem e corre os testes |
+| `.github/workflows/ci.yml` | integração contínua: constrói a imagem, corre os testes, arranca os nós com a câmara simulada e confirma que param em menos de 15 s |
 
 ## Limitações e trabalho futuro
 
@@ -759,7 +796,8 @@ clique salta para esse instante; **espaço** reproduzir/pausa,
   distância) e falha com o asfalto muito claro, na sombra do carro e nos troços mais rápidos
   (na volta 5, entre os 260 e os 340 s), ficando desconhecida. A do G7 substitui-a sempre que chega.
 - **Parte 2:** na volta com os três sensores (21/12) o encoder e o CAN não enviaram nada e os nós não
-  correram em direto: a validação é fora de linha. Falta uma volta com o ESKF do G7 e o volante a
+  correram em direto: a validação é fora de linha. A deteção automática dos dois é posterior a essa volta e
+  ainda não foi experimentada no carro. Falta uma volta com o ESKF do G7 e o volante a
   funcionar e com a perceção ligada no carro.
 - O suporte da câmara tem folga: na volta de 21/12 rodou 2 a 3° entre o início e o fim, e na volta 5 mudou
   de posição a meio (~400 s), por isso as distâncias dessa volta são só indicativas.

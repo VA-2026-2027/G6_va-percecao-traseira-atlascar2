@@ -19,7 +19,7 @@ import traceback
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from . import estilo, textos
+from . import estilo, manobras, textos
 from .estilo import QSS, botao, cartao, repolir, rotulo, sombra
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -826,6 +826,10 @@ def _detalhes(stats, sinais):
     if est.get("ok") or est.get("atencao") or est.get("perigo"):
         temas.append(("Veículo atrás na nossa faixa", " · ".join(f"{nome} {100 * est.get(k, 0) / n:.0f} %" for k, nome in
                       (("ok", "a distância segura"), ("atencao", "perto demais"), ("perigo", "em risco")))))
+    man = manobras.resumo(stats)
+    if man:
+        temas.append(("Mudança de faixa possível, nos ciclos com faixa visível", " · ".join(
+            f"{lado} {v['livre']:.0f} %" for lado, v in man["lados"].items())))
     tipos = [(lado, [s[c] for s in stats if s.get(c)]) for lado, c in (("esquerda", "tipo_esq"), ("direita", "tipo_dir"))]
     if any(t for _, t in tipos):
         temas.append(("Linhas (lados da imagem)", " · ".join(f"{lado}: {_maioria(t)}" for lado, t in tipos if t)))

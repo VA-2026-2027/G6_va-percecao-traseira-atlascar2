@@ -983,6 +983,141 @@ def test_seguranca_distancias_atras_sao_do_para_choques():
     assert abs(s["livre_atras"] - 2.56) < 1e-9 and s["alertas"][0][1] == "PEAO ATRAS A 2.6 m"
 
 
+def test_ttc_e_distancia_do_seguidor_sao_do_para_choques():
+    seg = AnaliseSeguranca(dict(para_choques=1.2), LPAR)
+    for k in range(15):
+        t = k / 10.0
+        d = 12.0 - 4.0 * t                                     # à câmara; 1,2 m a menos ao para-choques
+        res = {"veic": {"bb": [_caixa(14.0, 0.0)], "id": [1], "ttc": [None],
+                        "dist_lidar": [d], "lat_lidar": [0.0], "confirmado": [True]},
+               "ego": {"v": 10.0, "fonte": "externa"}}
+        r = seg.analisar((H, W), res, t)
+    assert abs(res["veic"]["ttc"][0] - (d - 1.2) / 4.0) < 0.3
+    assert abs(r["seguidor"]["d"] - (d - 1.2)) < 1e-6 and res["veic"]["dist"][0] == d
+    assert f"ATRAS A {d - 1.2:.0f} m" in r["alertas"][0][1]
+
+
+def test_perigo_nao_se_perde_quando_a_distancia_passa_para_o_lidar():
+    seg = AnaliseSeguranca()
+    seg._hist = {("veic", 1): [(0.0, 9.0)], ("veic", 1, "lidar"): [(5.9, 3.0)]}
+    seg._perigo, seg._em_perigo, seg._t = {("veic", 1): (3, 5.9)}, {("veic", 1)}, 6.0
+    seg._limpar(6.0)
+    assert ("veic", 1) in seg._em_perigo
+    seg._limpar(12.0)                                          # desapareceu mesmo
+    assert not seg._em_perigo and not seg._perigo
+
+
+def test_lado_pedido_impossivel_fica_pela_candidata_mais_barata():
+    seg = dict(SEG, mudanca={"esquerda": ("proibido", "linha continua"), "direita": ("livre", "")})
+    r = Manobras().atualizar({"veic": {"bb": []}}, seg, 13.9, lado_pedido="esquerda")
+    ficar = [c for c in r["candidatas"] if c["lado"] == "ficar" and c["valida"]]
+    assert r["escolhida"]["custo"] == min(c["custo"] for c in ficar)
+
+
+def test_lado_ocupado_so_abre_ao_fim_de_um_tempo_livre():
+    m = Manobras()
+    livre, ocup = {"esquerda": ("livre", ""), "direita": ("livre", "")}, {"esquerda": ("ocupado", "veic 1"), "direita": ("livre", "")}
+    assert m.segurar(ocup, 0.0)["esquerda"][0] == "ocupado"            # fecha logo
+    man = m.atualizar({"veic": {"bb": []}}, SEG, 13.9, lado_pedido="esquerda")
+    assert man["escolhida"]["lado"] == "esquerda"
+    r = m.segurar(man["lados"], 0.2, man)                               # o veículo falhou nesta imagem
+    assert r == ocup and man["lados"] == ocup and man["escolhida"]["lado"] == "ficar"
+    assert not any(c["valida"] for c in man["candidatas"] if c["lado"] == "esquerda")
+    assert m.segurar(livre, 0.8) == livre                               # 0,8 s seguidos sem ninguém
+    m.segurar(ocup, 5.0)
+    assert m.segurar(livre, 1.0) == livre                               # o bag recomeçou
+
+
+def _ver(m, lados, seg, t0, t1, dt=0.1):
+    for k in range(int(round((t1 - t0) / dt)) + 1):
+        r = m.confirmar(lados, seg, t0 + k * dt)
+    return r["esquerda"]
+
+
+def test_lado_so_e_livre_se_houver_faixa():
+    m, livre = Manobras(), {"esquerda": ("livre", ""), "direita": ("ocupado", "veic 1")}
+    seg = lambda tipo, **k: dict(tipos_linha={"esquerda": tipo}, **k)
+    man = m.atualizar({"veic": {"bb": []}}, SEG, 13.9, lado_pedido="esquerda")
+    r = m.confirmar(livre, seg("estimada"), 0.0, man)                       # só o passeio ao lado
+    assert r == {"esquerda": ("incerto", "faixa nao vista"), "direita": ("ocupado", "veic 1")}
+    assert man["lados"] == r and man["escolhida"]["lado"] == "ficar"
+    assert _ver(m, livre, seg("tracejada"), 1.0, 2.5)[0] == "incerto"       # um risco que aparece um instante
+    assert _ver(m, livre, seg("tracejada"), 10.0, 12.2)[0] == "livre"
+    assert _ver(m, livre, seg(None), 12.3, 15.0)[0] == "livre"              # a linha falha, a faixa continua lá
+    assert _ver(m, livre, seg(None), 15.1, 17.0)[0] == "incerto"
+    assert _ver(m, livre, seg("tracejada", amarelas={"esquerda"}), 20.0, 23.0)[0] == "incerto"   # a do passeio
+    _ver(m, livre, seg("tracejada"), 30.0, 33.0)
+    assert m.confirmar(livre, seg("continua"), 33.1)["esquerda"][0] == "incerto"
+
+
+def test_fila_de_carros_parados_nao_e_faixa_livre():
+    m, livre = Manobras(), {"esquerda": ("livre", ""), "direita": ("livre", "")}
+    seg = lambda *p: dict(tipos_linha={"esquerda": "tracejada"}, parados=set(p))
+    assert _ver(m, livre, seg(), 0.0, 3.0)[0] == "livre"
+    assert _ver(m, livre, seg("esquerda"), 3.1, 3.5) == ("ocupado", "parados ao lado")
+    assert _ver(m, livre, seg(), 3.6, 6.0)[0] == "ocupado"                  # espaço entre dois carros da fila
+    assert _ver(m, livre, seg(), 6.1, 7.5)[0] == "livre"
+
+
+def test_linha_amarela_do_passeio():
+    from percecao.linhas import PARAMS, _tipo_linha
+    canal = lambda: np.full((100, 100), 40.0, np.float32)
+    branco, amarelo = canal(), canal() * 0
+    branco[:, 49:52], amarelo[:, 49:52] = 100.0, 20.0
+    marcas = branco > 90
+    g = dict(ppm=20.0, x_far=20.0, x_near=3.0)
+    for am, esperado in ((amarelo, True), (amarelo * 0, False)):
+        c = dict(coef=[0.0, 0.0, 50.0], rn_min=0.0, rn_max=1.0)
+        assert _tipo_linha(c, marcas, marcas, g, PARAMS, (branco, am))[0] == "continua"
+        assert c["amarela"] is esperado
+
+
+def test_resumo_das_manobras():
+    from percecao.manobras import resumo
+    linha = lambda v, por, e, d, L=None: dict(man_validas=v, man_invalida_por=por, mudar_esq=e, mudar_dir=d, larg_faixa=L)
+    r = resumo([linha(None, None, "livre", "livre"), linha(9, "", "livre", "livre", 3.2),
+                linha(3, "lidar+veic", "ocupado", "ocupado"), linha(6, "linha", "proibido", "livre")])
+    assert r["ciclos"] == 3 and r["com_valida"] == 100.0 and r["larg_faixa"] == 3.2
+    assert set(r["invalidadas"]) == {"câmara (G6)", "LiDAR (G04)", "linha contínua"}
+    assert abs(r["lados"]["direita"]["livre"] - 200 / 3) < 1e-9
+    assert resumo([linha(None, None, "livre", "livre")]) is None
+
+
+def test_opcoes_do_yolo_no_processador():
+    pytest.importorskip("ultralytics")
+    from percecao.acelerar import opcoes
+    assert opcoes("cpu") == {"device": "cpu"}                           # 16 bits só na placa gráfica
+
+
+def test_imagem_do_ros_yuv_e_linhas_com_enchimento():
+    import cv2
+    from types import SimpleNamespace
+    from percecao.imagem import descodificar
+    bgr = np.zeros((4, 6, 3), np.uint8)
+    bgr[:] = (30, 60, 200)
+    y, u, v = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV)[0, 0]
+    yuyv = np.tile(np.array([y, u, y, v], np.uint8), (4, 3))
+    uyvy = np.tile(np.array([u, y, v, y], np.uint8), (4, 3))
+    enche = lambda a: np.hstack([a, np.full((4, 5), 255, np.uint8)])
+    for cod, a in (("yuv422", uyvy), ("yuv422_yuy2", yuyv), ("bgr8", bgr.reshape(4, 18)),
+                   ("rgb8", bgr[:, :, ::-1].reshape(4, 18))):
+        m = SimpleNamespace(height=4, width=6, encoding=cod, step=a.shape[1] + 5, data=enche(a).tobytes())
+        assert np.abs(descodificar(m).astype(int) - bgr).max() <= 45, cod
+    assert descodificar(SimpleNamespace(data=b"", encoding="bayer")) is None
+
+
+def test_mensagens_da_parte_2():
+    pytest.importorskip("va_percecao_msgs")
+    from std_msgs.msg import Header
+    from va_g06 import conversao
+    est = dict(ativo=True, d_toque=3.0, d_min=0.4)
+    assert abs(conversao.seguranca({"estac": est}, Header()).espaco_livre_atras - 0.4) < 1e-6
+    c = dict(lado="esquerda", T=4.0, valida=True, motivo="", custo=1.0, x=np.arange(5.0), y=np.arange(5.0))
+    _, caminho = conversao.manobras({"manobras": dict(ativo=True, candidatas=[c], escolhida=c)}, Header())
+    q = caminho.poses[2].pose.orientation                      # a 45 graus
+    assert abs(2 * math.atan2(q.z, q.w) - math.pi / 4) < 1e-6
+
+
 def test_rotulos_nao_ficam_por_baixo_dos_cartoes():
     from percecao import desenho
     cartao = (0, 0, 400, 300)
@@ -1275,6 +1410,7 @@ def test_tensorrt_so_quando_serve(monkeypatch, tmp_path):
         "percecao.detecao_isolado", os.path.join(os.path.dirname(acelerar.__file__), "detecao.py"))
     detecao = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(detecao)
+    monkeypatch.setattr(detecao, "opcoes", lambda dispositivo=None: {})
     (tmp_path / "m.pt").touch()
     engine, avisos = str(tmp_path / "m.engine"), []
     monkeypatch.setattr(detecao.importlib.util, "find_spec", lambda nome: None)

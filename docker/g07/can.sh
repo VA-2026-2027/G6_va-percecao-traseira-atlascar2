@@ -4,7 +4,8 @@
 source /opt/ros/jazzy/setup.bash
 set -m   # processos em segundo plano recebem o SIGINT (sem isto o bash fá-los ignorá-lo)
 can_interface.sh || exit 1
-IF="${CAN_IF:-can0}"
+IF="$(cat /tmp/can_if)"
+export CAN_IF="$IF"      # o can_direcao.py usa a mesma
 
 ros2 launch ros2_socketcan socket_can_receiver.launch.py \
     interface:="$IF" from_can_bus_topic:=/can/raw \

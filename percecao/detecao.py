@@ -16,7 +16,7 @@ import importlib.util
 import numpy as np
 from ultralytics import YOLO
 
-from .acelerar import forma_rede, pesos_normais
+from .acelerar import forma_rede, opcoes, pesos_normais
 
 # COCO (nomes do YOLO) -> grupos do projeto
 GRUPO = {
@@ -68,6 +68,8 @@ class Detetor:
 
     def _abrir(self, modelo):
         self.model = YOLO(modelo, task="detect")
+        if not self._engine:
+            self.extra = opcoes(self.extra.get("device"))
         self.names = self.model.names
         if self.usar_track:           # antes de o seguidor trocar as caixas pelas dele
             self.model.add_callback("on_predict_postprocess_end", self._guardar_cruas)

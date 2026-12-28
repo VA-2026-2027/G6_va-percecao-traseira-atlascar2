@@ -143,8 +143,9 @@ class NoPercecao(Node):
         pasta = g("pasta_projeto")
         _importar_percecao(pasta)
         from percecao.pipeline import Config, Pipeline
+        from percecao.imagem import descodificar
         from va_g06 import conversao, grelha
-        self.conv, self.grelha = conversao, grelha
+        self.conv, self.grelha, self.descodificar = conversao, grelha, descodificar
 
         def no_projeto(p):
             return p if (not p or os.path.isabs(p) or os.path.exists(p)) else os.path.join(pasta, p)
@@ -346,22 +347,6 @@ class NoPercecao(Node):
                             marcha_atras=self._fresco("marcha", 2.0 * self.nav_timeout),
                             pisca=self._fresco("pisca", 2.0 * self.nav_timeout))
 
-    def _descodificar(self, msg):
-        import cv2
-        if isinstance(msg, CompressedImage):
-            return cv2.imdecode(np.frombuffer(bytes(msg.data), np.uint8), cv2.IMREAD_COLOR)
-        buf = np.frombuffer(bytes(msg.data), np.uint8)
-        if msg.encoding in ("bgr8", "rgb8"):
-            img = buf.reshape(msg.height, msg.step // 3, 3)[:, :msg.width]
-            return img[:, :, ::-1].copy() if msg.encoding == "rgb8" else img.copy()
-        if msg.encoding == "mono8":
-            return cv2.cvtColor(buf.reshape(msg.height, msg.step)[:, :msg.width], cv2.COLOR_GRAY2BGR)
-        if msg.encoding in ("yuv422", "yuv422_yuy2", "yuyv"):
-            yuv = buf.reshape(msg.height, msg.width, 2)
-            return cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_YUYV)
-        self.get_logger().warn(f"encoding não suportado: {msg.encoding}", throttle_duration_sec=5)
-        return None
-
     def _ciclo(self):
         while rclpy.ok() and not self._parar:
             with self._cv:
@@ -378,8 +363,10 @@ class NoPercecao(Node):
                                         throttle_duration_sec=2)
 
     def _processar(self, msg, t):
-        frame = self._descodificar(msg)
+        frame = self.descodificar(msg)
         if frame is None:
+            self.get_logger().warn(f"imagem ilegível ({getattr(msg, 'encoding', 'comprimida')})",
+                                   throttle_duration_sec=5)
             return
         # a velocidade verdadeira só vale enquanto chegar; depois, a estimada pela câmara
         self._entradas_externas()

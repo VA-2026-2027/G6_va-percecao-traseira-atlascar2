@@ -33,7 +33,6 @@ import sys
 import time
 from collections import OrderedDict
 
-import numpy as np
 import rclpy
 from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
@@ -79,8 +78,10 @@ class NoVisualizador(Node):
         import json
         from percecao import desenho
         from percecao.estabilizar import Estabilizador
+        from percecao.imagem import descodificar
         from va_g06 import conversao, reconstrucao
         self.desenho, self.conv, self.rec = desenho, conversao, reconstrucao
+        self.descodificar = descodificar
         self.memoria_sinais = desenho.MemoriaSinais()
         self.estab = Estabilizador()          # caixas suaves no tempo (só no desenho)
         self._t_ant = None
@@ -188,23 +189,9 @@ class NoVisualizador(Node):
                 except Exception as e:        # nunca deixa o nó morrer
                     self.get_logger().error(f"erro a desenhar: {e!r}", throttle_duration_sec=2)
 
-    def _descodificar(self, msg):
-        import cv2
-        if isinstance(msg, CompressedImage):
-            return cv2.imdecode(np.frombuffer(bytes(msg.data), np.uint8), cv2.IMREAD_COLOR)
-        buf = np.frombuffer(bytes(msg.data), np.uint8)
-        if msg.encoding in ("bgr8", "rgb8"):
-            img = buf.reshape(msg.height, msg.step // 3, 3)[:, :msg.width]
-            return img[:, :, ::-1].copy() if msg.encoding == "rgb8" else img.copy()
-        if msg.encoding == "mono8":
-            return cv2.cvtColor(buf.reshape(msg.height, msg.step)[:, :msg.width], cv2.COLOR_GRAY2BGR)
-        if msg.encoding in ("yuv422", "yuv422_yuy2", "yuyv"):
-            return cv2.cvtColor(buf.reshape(msg.height, msg.width, 2), cv2.COLOR_YUV2BGR_YUYV)
-        return None
-
     def _desenhar(self, d):
         import cv2
-        frame = self._descodificar(d["img"])
+        frame = self.descodificar(d["img"])
         if frame is None:
             return
         res = self.rec.resultados(d["ag"], d["pav"], d["seg"], frame.shape,

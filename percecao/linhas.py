@@ -104,6 +104,8 @@ PARAMS = dict(
                           #   as riscas das passadeiras têm ~0,5 m
     contraste_min=12,     # tinta - asfalto (o lado mais escuro, a 0,35 m), níveis 0-255, sem
                           #   CLAHE. Medido: linhas reais 32-117 (mediana); fissuras/terra 0-2
+    amarela_min=5,        # o mesmo, em amarelo ((R+G)/2 - B): as de proibido parar, junto ao passeio, têm
+                          #   9-35 na volta de 21/12; as brancas da faixa têm 0
     contraste_claro_min=6,  # tinta - o lado mais CLARO (0,2-0,5 m): asfalto dos dois lados.
     simetria_min=0.65,      # (tinta - lado claro) / (tinta - lado escuro). Bordas de passeio,
                             #   de estacionamento e as diagonais das riscas das passadeiras têm
@@ -304,6 +306,7 @@ class DetetorLinhas:
         self._vistos = {"esq": deque(maxlen=n), "dir": deque(maxlen=n)}
         self._tipo = {"esq": deque(maxlen=15), "dir": deque(maxlen=15)}
         self._tipo_atual = {"esq": None, "dir": None}
+        self._amarela = {"esq": deque(maxlen=15), "dir": deque(maxlen=15)}
         self._bruto = None                 # brancura e amarelidão da vista de cima, sem CLAHE
         self._mostrada = {"esq": False, "dir": False}   # histerese do aparecer/desaparecer
         self._rn_top = {"esq": None, "dir": None}    # extensão desenhada (suavizada à parte)
@@ -848,6 +851,7 @@ class DetetorLinhas:
                     if len(pend) >= p["confirmar_salto"]:
                         pend.clear()
                         self._tipo[lado].clear()
+                        self._amarela[lado].clear()
                     else:
                         c, em_espera = None, True     # mantém a anterior por agora
                 else:
@@ -859,11 +863,13 @@ class DetetorLinhas:
                 self._estado[lado] = novo
                 self._falta[lado] = 0
                 self._tipo[lado].append(c["tipo"])
+                self._amarela[lado].append(bool(c.get("amarela")))
             else:
                 self._falta[lado] += 1
                 if self._falta[lado] > p["memoria"]:
                     self._estado[lado] = None
                     self._tipo[lado].clear()
+                    self._amarela[lado].clear()
                     self._tipo_atual[lado] = None
                     self._rn_top[lado] = None
                     self._mostrada[lado] = False
@@ -886,6 +892,8 @@ class DetetorLinhas:
                                      # sem medida há algumas imagens: a linha vai esbatendo
                                      confianca=float(1.0 - self._falta[lado] / (p["memoria"] + 1.0)),
                                      cobertura=float(c["cobertura"]) if c else None,
+                                     # amarela = proibido parar, junto ao passeio: não separa faixas
+                                     amarela=2 * sum(self._amarela[lado]) > len(self._amarela[lado]),
                                      tracos=self._tracos(e[:3], e[3], g) if tipo == "tracejada" else None)
         # cada lado tem a sua memória: se as duas acabarem mais juntas do que uma faixa pode ter, uma
         # delas é uma junta do asfalto ou um reflexo. Fica a mais bem medida
@@ -896,6 +904,7 @@ class DetetorLinhas:
                 out[pior], self._estado[pior] = None, None
                 self._mostrada[pior], self._rn_top[pior], self._tipo_atual[pior] = False, None, None
                 self._tipo[pior].clear()
+                self._amarela[pior].clear()
                 self._vistos[pior].clear()
         for c in outras:
             pts = curva_para_img(c["coef"], c["rn_min"], g, n=25)
@@ -1213,7 +1222,8 @@ def _tipo_linha(c, marcas_dil, marcas, g, p, bruto=None):
             # continua a destacar-se do asfalto; uma fissura ou terra não se destaca de nada
             lados = np.minimum(canal[rr, np.clip(cc - off, 0, bw - 1)],
                                canal[rr, np.clip(cc + off, 0, bw - 1)])
-            contr = max(contr, float(np.median(dentro - lados)))
+            contr_am = float(np.median(dentro - lados))           # o último canal é o do amarelo
+            contr = max(contr, contr_am)
         if contr < p["contraste_min"]:
             return None, cob
         # dos DOIS lados há asfalto mais escuro: uma borda (passeio, calçada, estacionamento,
@@ -1231,6 +1241,8 @@ def _tipo_linha(c, marcas_dil, marcas, g, p, bruto=None):
                 break
         if not simetrica:
             return None, cob
+    if bruto is not None and v.any():
+        c["amarela"] = contr_am >= p["amarela_min"]
     if cob >= p["cobertura_continua"]:
         return "continua", cob
     if cob >= p["cobertura_min"] and longos > 0 and estrutura >= p["estrutura_min"]:

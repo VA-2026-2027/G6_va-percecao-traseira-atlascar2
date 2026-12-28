@@ -90,7 +90,7 @@ class Pipeline:
         elif cfg.sinais_det and os.path.isfile(cfg.sinais_det):
             from .sinais_treinados import ReconhecedorSinais
             self.rec_sinais = ReconhecedorSinais(cfg.sinais_det, cfg.sinais_cls, cfg.sinais_pt,
-                                                 imgsz=cfg.imgsz)
+                                                 imgsz=cfg.imgsz, dispositivo=cfg.dispositivo)
             log("Sinais: modelos TREINADOS (deteção GTSDB + 43 tipos GTSRB"
                 + (" + sinais portugueses)" if self.rec_sinais.pt is not None else ")"))
         elif cfg.sinais_classico:
@@ -279,6 +279,9 @@ class Pipeline:
             if man.get("ativo"):
                 seg["mudanca_linhas"] = seg.get("mudanca")
                 seg["mudanca"] = dict(man["lados"])
+            if seg.get("mudanca"):
+                seg["mudanca"] = self.manobras.segurar(seg["mudanca"], t, man)
+                seg["mudanca"] = self.manobras.confirmar(seg["mudanca"], seg, t, man)
         # --- avisos no percurso: no fim, já com os do estacionamento (PARE, ...) ---
         if tr.atual is not None:
             for nivel, txt in seg.get("alertas", []):
@@ -382,6 +385,7 @@ class Pipeline:
                     livre_atras=seg.get("livre_atras"),
                     lat=latlon[0], lon=latlon[1],
                     n_lidar=seg.get("n_lidar", 0),
+                    larg_faixa=seg.get("larg_medida") if lin.get("esq") and lin.get("dir") else None,
                     estac=bool(est.get("ativo")),
                     estac_nivel=est.get("nivel") if est.get("ativo") else None,
                     estac_d=est.get("d_min") if est.get("ativo") else None,

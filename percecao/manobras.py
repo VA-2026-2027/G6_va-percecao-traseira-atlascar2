@@ -41,7 +41,13 @@ PARAMS = dict(
     v_alvo_desconhecida=2.0,       # m/s a mais do que nós, se a do alvo não se sabe (prudente)
     v_min=1.0,                     # m/s: abaixo disto não há manobra a avaliar
     peso_lateral=0.1,
+    espera_livre=0.7,              # s: um lado só volta a "livre" depois de o estar este tempo seguido
+    prova_faixa=(5.0, 2.0),        # s: e só com uma linha tracejada vista nesse lado (2 s nos últimos 5 s;
+                                   #   na volta de 21/12 os reflexos tomados por linhas duram < 2 s)
+    prova_parados=(3.0, 0.2),      # s: e sem veículos parados nesse lado (0,2 s nos últimos 3 s)
 )
+
+ESTADOS_LADO = ("livre", "ocupado", "proibido", "incerto")
 
 
 class Estrada:
@@ -198,9 +204,13 @@ def avaliar(estrada, s_carro, d_carro, v, alvos, larg, proibido=(), pontos=None,
         validas = [c for c in validas if c["lado"] == "ficar"]
     escolhida = min(validas, key=lambda c: c["custo"]) if validas else None
     if escolhida is None and lado_pedido is not None:      # o lado pedido não dá: fica na faixa
-        ficar = [c for c in cands if c["valida"] and c["lado"] == "ficar"]
-        escolhida = ficar[0] if ficar else None
+        escolhida = _melhor_ficar(cands)
     return dict(candidatas=cands, escolhida=escolhida, lados=lados)
+
+
+def _melhor_ficar(cands):
+    """A candidata de ficar na faixa mais barata, ou None."""
+    return min((c for c in cands if c["valida"] and c["lado"] == "ficar"), key=lambda c: c["custo"], default=None)
 
 
 class Manobras:
@@ -211,6 +221,8 @@ class Manobras:
         if par:
             self.p.update(par)
         self.camara_xy = camara_xy
+        self._vistos = {}              # (o quê, lado) -> instantes em que se viu lá
+        self._fechado = {}             # lado -> ((estado, motivo), t) da última vez que não esteve livre
 
     def atualizar(self, res, seg, v_ego, rota_base_link=None, lado_pedido=None, lidar_alvos=()):
         """res: grupos com 'dist'/'lat'/'vrel'/'mov' (já da segurança); seg: res['seg'];
@@ -269,11 +281,90 @@ class Manobras:
                  estrada=estrada.de_frenet(np.linspace(s0 - 30, s0 + 40, 36), np.zeros(36)))
         return r
 
+    def segurar(self, lados, t, man=None):
+        """Fecha logo, abre só ao fim de `espera_livre` s: um veículo que falha numa ou duas imagens não abre a
+        faixa a quem vai mudar. lados: {lado: (estado, motivo)}. As candidatas de um lado ainda fechado
+        ficam inválidas, com o mesmo motivo."""
+        lados = dict(lados)
+        for lado, st in lados.items():
+            if st[0] != "livre":
+                self._fechado[lado] = (tuple(st), t)
+                continue
+            ant, ta = self._fechado.get(lado, (None, 0.0))
+            if ant is None or not 0 <= t - ta < self.p["espera_livre"]:
+                continue
+            lados[lado] = ant
+            self._invalidar(man, lado, ant[1])
+        if man and man.get("ativo"):
+            man["lados"] = lados
+        return lados
+
+    def confirmar(self, lados, seg, t, man=None):
+        """Não vir ninguém de trás não chega para "livre": ao lado pode só haver o passeio ou uma fila de
+        carros estacionados. Com veículos parados nesse lado passa a "ocupado"; sem se ter visto lá uma linha
+        tracejada branca, a "incerto". seg: tipos_linha, amarelas e parados, por lado do carro."""
+        lados = dict(lados)
+        tipos = seg.get("tipos_linha") or {}
+        for lado, st in lados.items():
+            amarela = lado in (seg.get("amarelas") or ())
+            if amarela or tipos.get(lado) == "continua":
+                self._vistos.pop(("faixa", lado), None)
+            faixa = self._visto("faixa", lado, tipos.get(lado) == "tracejada" and not amarela, t)
+            parados = self._visto("parados", lado, lado in (seg.get("parados") or ()), t)
+            if st[0] != "livre" or (faixa and not parados):
+                continue
+            lados[lado] = ("ocupado", "parados ao lado") if parados else ("incerto", "faixa nao vista")
+            self._invalidar(man, lado, lados[lado][1])
+        if man and man.get("ativo"):
+            man["lados"] = lados
+        return lados
+
+    def _visto(self, que, lado, agora, t):
+        """Viu-se isto nesse lado durante tempo suficiente, na janela dos parâmetros?"""
+        janela, minimo = self.p["prova_" + que]
+        v = [a for a in self._vistos.get((que, lado), ()) if 0 <= t - a < janela]
+        if agora:
+            v.append(t)
+        self._vistos[(que, lado)] = v
+        return sum(min(b - a, 0.2) for a, b in zip(v, v[1:])) >= minimo - 1e-6
+
+    @staticmethod
+    def _invalidar(man, lado, motivo):
+        if not (man and man.get("ativo")):
+            return
+        for c in man["candidatas"]:
+            if c["lado"] == lado and c["valida"]:
+                c["valida"], c["motivo"] = False, motivo
+        if man["escolhida"] is not None and man["escolhida"]["lado"] == lado:
+            man["escolhida"] = _melhor_ficar(man["candidatas"])
+
     @staticmethod
     def _centro_da_faixa(seg, cy):
         """y (base_link) do centro da faixa do carro, pelas linhas vistas atrás."""
         c = seg.get("centro_faixa_img")            # Y (à esquerda da imagem) do centro
         return 0.0 if c is None else cy - c
+
+
+def resumo(stats):
+    """As métricas do guia (passo 5) a partir de uma linha por imagem (Pipeline.estatisticas); None se nunca
+    houve candidatas. Percentagens dos ciclos com candidatas; um ciclo pode ter mais de uma fonte."""
+    ciclos = [s for s in stats if s.get("man_validas") is not None]
+    if not ciclos:
+        return None
+    pct = lambda n: 100.0 * n / len(ciclos)
+    fontes = {"veic": "câmara (G6)", "duas_rodas": "câmara (G6)", "veiculo": "câmara (G6)", "lidar": "LiDAR (G04)",
+              "linha": "linha contínua", "faixa": "faixa não vista",
+              "parados": "veículos parados ao lado", "obstaculo": "obstáculo"}
+    por = {}
+    for s in ciclos:
+        for f in {fontes.get(m, m) for m in (s.get("man_invalida_por") or "").split("+") if m}:
+            por[f] = por.get(f, 0) + 1
+    larg = sorted(s["larg_faixa"] for s in stats if s.get("larg_faixa"))
+    lados = {nome: {e: pct(sum(s.get(c) == e for s in ciclos)) for e in ESTADOS_LADO}
+             for nome, c in (("esquerda", "mudar_esq"), ("direita", "mudar_dir"))}
+    return dict(ciclos=len(ciclos), com_valida=pct(sum(s["man_validas"] > 0 for s in ciclos)),
+                invalidadas={f: pct(n) for f, n in sorted(por.items(), key=lambda a: -a[1])}, lados=lados,
+                larg_faixa=larg[len(larg) // 2] if larg else None)
 
 
 def _get(gr, chave, i, padrao=None):

@@ -10,44 +10,38 @@ Publica:
     /encoder/raw      std_msgs/String  todas as linhas, tal como vêm (para descodificar depois)
     /encoder/posicao  std_msgs/Int64   o N de "position = N"
 O instante de cada mensagem fica no bag (log_time), com o mesmo relógio do GNSS e do CAN.
-Porta: ENCODER_DEVICE no .env; vazio = /dev/serial/by-id/*mEDBG* (ou *Arduino*). ENCODER_BAUD (115200).
+Porta: a de ENCODER_DEVICE, no .env; vazio (ou se essa não existir) = a porta USB/série que escrever
+"position = N", tirando a do recetor NovAtel (ver portas_serie.py). ENCODER_BAUD (115200).
 """
-import glob
 import os
-import re
-import termios
 import time
 
 import rclpy
 from std_msgs.msg import Int64, String
 
-BAUDS = {9600: termios.B9600, 57600: termios.B57600, 115200: termios.B115200, 230400: termios.B230400}
-POSICAO = re.compile(r'position\s*=\s*(-?\d+)')
+from portas_serie import POSICAO, abrir, candidatas, ler, portas, procurar
 
 
-def porta():
+def encontrar(baud, log):
+    """Nome da porta do encoder, ou None (e escreve no registo o que viu em cada porta)."""
     dev = os.environ.get('ENCODER_DEVICE', '').strip()
-    if dev:
+    if dev and os.path.exists(dev):
         return dev
-    for padrao in ('*mEDBG*', '*Arduino*', '*arduino*'):
-        achados = sorted(glob.glob(f'/dev/serial/by-id/{padrao}'))
-        if achados:
-            return achados[0]
+    if dev:
+        log.warn(f'ENCODER_DEVICE={dev} não existe; a procurar nas outras portas', throttle_duration_sec=30)
+    todas = portas()
+    gnss, rede = os.environ.get('OEM7_DEVICE', '').strip(), bool(os.environ.get('OEM7_IP', '').strip())
+    cands = candidatas(todas, gnss, rede)
+    achada, visto = procurar(cands, baud)
+    if achada:
+        return achada
+    if not todas:
+        log.warn('Nenhuma porta USB/série no portátil: ver o cabo do encoder.', throttle_duration_sec=10)
+    else:
+        linhas = [f'  {n}: {visto.get(n, "não lida: é a do GNSS (ou falta o OEM7_DEVICE no .env)")}'
+                  for n, _ in todas]
+        log.warn('Encoder não encontrado. Portas:\n' + '\n'.join(linhas), throttle_duration_sec=10)
     return None
-
-
-def abrir(dev, baud):
-    fd = os.open(dev, os.O_RDONLY | os.O_NOCTTY)
-    a = termios.tcgetattr(fd)
-    a[0] = 0                                             # iflag: em bruto
-    a[1] = 0                                             # oflag
-    a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL  # cflag: 8N1
-    a[3] = 0                                             # lflag: sem eco nem modo canónico
-    a[4] = a[5] = BAUDS[baud]
-    a[6][termios.VMIN], a[6][termios.VTIME] = 1, 0
-    termios.tcsetattr(fd, termios.TCSANOW, a)
-    termios.tcflush(fd, termios.TCIFLUSH)
-    return fd
 
 
 def main():
@@ -60,20 +54,18 @@ def main():
 
     dev = None
     while rclpy.ok() and dev is None:
-        dev = porta()
-        if dev is None or not os.path.exists(dev):
-            log.warn('À espera do encoder (USB ligado? ENCODER_DEVICE no .env)...', throttle_duration_sec=10)
-            dev = None
+        dev = encontrar(baud, log)
+        if dev is None:
             time.sleep(1)
+    if dev is None:                                      # Ctrl+C durante a procura
+        return
     fd = abrir(dev, baud)
     log.info(f'Encoder em {dev} a {baud} baud')
 
     buf, n, ultimo, t_info = b'', 0, None, time.time()
     try:
         while rclpy.ok():
-            dados = os.read(fd, 512)
-            if not dados:
-                raise OSError('porta fechada')
+            dados = ler(fd)                              # não bloqueia: o Ctrl+C para logo o nó
             buf += dados
             *linhas, buf = buf.split(b'\n')
             for linha in linhas:
@@ -87,7 +79,10 @@ def main():
                     pub_pos.publish(Int64(data=ultimo))
                     n += 1
             if time.time() - t_info > 10:
-                log.info(f'{n} posições em 10 s; última = {ultimo}')
+                if n:
+                    log.info(f'{n} posições em 10 s; última = {ultimo}')
+                else:
+                    log.warn(f'{dev} aberta, mas sem posições há 10 s (alimentação do Arduino? baud {baud}?)')
                 n, t_info = 0, time.time()
     except OSError as e:
         log.error(f'Encoder: {e} (USB desligado?). O serviço volta a arrancar.')
