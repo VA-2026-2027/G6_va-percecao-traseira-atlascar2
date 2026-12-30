@@ -424,6 +424,7 @@ class DetetorLinhas:
             if self._atravessada:
                 achados = [a for a in achados if a[0] != "linha_paragem"]
             achados = [a for a in achados if a[0] == "passadeira" or not self._e_lancil(a, val, ppm_r)]
+            achados = [a for a in achados if a[0] != "guias" or not self._e_calcada(a, val, ppm_r)]
         # duas zebras quase juntas são a mesma, e ao longe uma linha de paragem não se distingue
         zebras = sorted((a for a in achados if a[0] == "passadeira"), key=lambda a: a[1])
         achados = [a for a in achados if a[0] == "guias"
@@ -453,17 +454,32 @@ class DetetorLinhas:
         """Um lancil visto de frente também é uma barra clara atravessada, mas do lado de lá há passeio ou
         calçada, bem mais claros do que a estrada. Medido na volta de 21/12: a diferença do chão de um lado
         para o outro é <= 27 níveis nas linhas verdadeiras e >= 36 nos lancis."""
-        if self._bruto is None:
+        chao = self._chao_a_volta(marca, val, ppm_r)
+        return len(chao) == 2 and float(np.median(chao[0]) - np.median(chao[1])) > 34.0
+
+    def _e_calcada(self, marca, val, ppm_r):
+        """As filas de pedras de um passeio também são barras claras aos pares, mas quase da cor do chão à
+        volta, ou sobre um chão irregular. Medido na volta de 21/12: nas guias verdadeiras a tinta passa o
+        chão em >= 53 níveis e o desvio-padrão do chão é <= 26; na calçada, <= 33 níveis ou >= 47."""
+        chao = self._chao_a_volta(marca, val, ppm_r)
+        if not chao:
             return False
+        _, r0, r1, c0, c1 = marca[:5]
+        tinta = float(np.median(self._bruto[0][r0:r1 + 1, c0:c1 + 1]))
+        return tinta - max(float(np.median(v)) for v in chao) < 43.0 or max(float(v.std()) for v in chao) > 36.0
+
+    def _chao_a_volta(self, marca, val, ppm_r):
+        """Brancura do chão logo a seguir e logo antes da marca (só os lados que se veem)."""
+        if self._bruto is None:
+            return []
         _, r0, r1, c0, c1 = marca[:5]
         chao = []
         for a, b in ((r0 - 1.2 * ppm_r, r0 - 0.3 * ppm_r), (r1 + 0.3 * ppm_r, r1 + 1.2 * ppm_r)):
             z = slice(max(int(a), 0), max(int(b), 0)), slice(c0, c1)
             v = self._bruto[0][z][val[z] > 0]
-            if v.size < 50:
-                return False
-            chao.append(float(np.median(v)))
-        return chao[0] - chao[1] > 34.0
+            if v.size >= 50:
+                chao.append(v)
+        return chao
 
     @staticmethod
     def _pente(branco, dentro, a, b, barras, ppm):

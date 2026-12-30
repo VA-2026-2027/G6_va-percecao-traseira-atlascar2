@@ -552,6 +552,11 @@ def _objetos(img, res, seg, ttc_risco, e):
         e_seguidor = seguidor.get("grupo") == grupo and seguidor.get("i") == i
         if e_seguidor:
             _marcador_seguidor(img, bb, COR_ESTADO.get(seg.get("estado_dist"), cor), e)
+        mov = _get(gr, "mov", i) if grupo in ("veic", "duas_rodas") else None
+        if mov:                    # os parados a cinzento, os que andam com a cor do grupo
+            partes.append("parado" if mov == "parado" else "a andar")
+            if mov == "parado" and not e_seguidor:
+                cor = CINZA_PARADO
         if risco:
             cor = VERMELHO
         # caixas pequenas (longe) sem rótulo, a não ser que importem
@@ -563,13 +568,15 @@ def _objetos(img, res, seg, ttc_risco, e):
         secundario = (grupo == "veic" and not importante and
                       (faixa == "fora" or (d is not None and d > 45) or
                        (vrel is not None and vrel < -1.5)))     # a afastar-se: não é ameaça
-        etiqueta = "" if secundario else (
+        if mov == "parado" and not importante:        # discreto, mas identificado ao perto
+            secundario = True
+        etiqueta = ("parado" if mov == "parado" and bb[3] >= 0.08 * H else "") if secundario else (
             "  ".join(partes) if (bb[3] >= 0.06 * H or importante) else "")
         caixas.append((bb, cor, etiqueta, risco or e_seguidor,
                        bool(_get(gr, "previsto", i, False)), secundario))
     for bb, cor, etiqueta, grossa, previsto, secundario in caixas:   # caixas, rótulos por cima
         if secundario:
-            _caixa_discreta(img, bb, cor)
+            _caixa_discreta(img, bb, cor, forte=cor == CINZA_PARADO)
         else:
             _caixa(img, bb, cor, "", fs, grossa=grossa, tenue=previsto)
     return [(bb, cor, etiqueta) for bb, cor, etiqueta, *_ in caixas if etiqueta]
@@ -611,7 +618,7 @@ def _caixa(img, bb, cor, etiqueta, fs, grossa=False, tenue=False):
         _rotulo(img, etiqueta, (x, y - 2), cor, fs, centrado=False)
 
 
-def _caixa_discreta(img, bb, cor):
+def _caixa_discreta(img, bb, cor, forte=False):
     """Só os cantos, finos e meio transparentes (veículo que não interessa agora)."""
     x, y, w, h = [int(round(v)) for v in bb]
     camada = img.copy()
@@ -619,7 +626,8 @@ def _caixa_discreta(img, bb, cor):
     for (px, py, dx, dy) in ((x, y, 1, 1), (x + w, y, -1, 1), (x, y + h, 1, -1), (x + w, y + h, -1, -1)):
         cv2.line(camada, (px, py), (px + dx * c, py), cor, 2, cv2.LINE_AA)
         cv2.line(camada, (px, py), (px, py + dy * c), cor, 2, cv2.LINE_AA)
-    cv2.addWeighted(camada, 0.45, img, 0.55, 0, dst=img)
+    a = 0.9 if forte else 0.45
+    cv2.addWeighted(camada, a, img, 1.0 - a, 0, dst=img)
 
 
 def _marcador_seguidor(img, bb, cor, e):
@@ -638,6 +646,8 @@ def _marcador_seguidor(img, bb, cor, e):
 # imagem — o putText do OpenCV só tem letra "de pixel" e sem acentos.
 UA_VERDE = (146, 212, 0)                 # cores em RGB (PIL)
 P_AMBAR, P_VERMELHO, P_CINZA = (243, 178, 27), (240, 89, 42), (140, 140, 140)
+P_PARADO = (190, 198, 208)               # veículos parados, na imagem, no painel e na vista de cima
+CINZA_PARADO = P_PARADO[::-1]            # o mesmo em BGR (OpenCV)
 P_BRANCO, P_TEXTO2 = (245, 245, 245), (165, 165, 165)
 P_GRUPO = {"veic": (30, 160, 255), "duas_rodas": (255, 128, 0), "peoes": (255, 230, 0),
            "sinais": (220, 60, 220)}
@@ -735,7 +745,22 @@ def _painel(img, res, seg, ttc_risco, e):
         xx += int(d.textlength(str(nn), font=f_val)) + int(4 * k)
         d.text((xx, y + int(8 * k)), nome, font=f_lab, fill=P_TEXTO2, anchor="lm")
         xx += int(d.textlength(nome, font=f_lab)) + int(13 * k)
-    y += int(26 * k)
+    y += int(22 * k)
+    movs = [m for g in ("veic", "duas_rodas") for m in (res.get(g) or {}).get("mov") or []]
+    if seg:
+        xx = x
+        for nn, nome, cor in ((sum(m in ("segue", "contrario") for m in movs), "a andar", P_GRUPO["veic"]),
+                              (movs.count("parado"), "parados", P_PARADO),
+                              (sum(not m for m in movs), "por saber", P_CINZA)):
+            r = int(4 * k)
+            d.ellipse([xx, y + int(8 * k) - r, xx + 2 * r, y + int(8 * k) + r], fill=cor if nn else P_CINZA)
+            xx += 2 * r + int(5 * k)
+            d.text((xx, y + int(8 * k)), str(nn), font=f_val, fill=P_BRANCO if nn else P_CINZA, anchor="lm")
+            xx += int(d.textlength(str(nn), font=f_val)) + int(4 * k)
+            d.text((xx, y + int(8 * k)), nome, font=f_lab, fill=P_TEXTO2, anchor="lm")
+            xx += int(d.textlength(nome, font=f_lab)) + int(13 * k)
+        y += int(22 * k)
+    y += int(4 * k)
 
     if seg:
         d.line([(x, y), (pw - pad, y)], fill=(255, 255, 255, 40), width=1)
@@ -923,7 +948,7 @@ def _radar(img, res, seg, lin, e):
             dd, yy = _get(gr, "dist", i), _get(gr, "lat", i)
             if dd is None or yy is None or not np.isfinite(dd) or abs(yy) > lado + 1:
                 continue
-            cor = P_GRUPO[grupo]
+            cor = P_PARADO if _get(gr, "mov", i) == "parado" and grupo != "peoes" else P_GRUPO[grupo]
             ttc = _get(gr, "ttc", i)
             if seguidor.get("grupo") == grupo and seguidor.get("i") == i:
                 cor = P_ESTADO.get((seg or {}).get("estado_dist"), ("", cor))[1]
@@ -937,8 +962,9 @@ def _radar(img, res, seg, lin, e):
             x0_, y0_ = P(dd + comp, yy + larg / 2)
             x1_, y1_ = P(dd, yy - larg / 2)
             secundario = grupo == "veic" and _get(gr, "faixa", i) == "fora"
-            d.rounded_rectangle([x0_, y0_, x1_, y1_], radius=max(2, int(3 * k)),
-                                fill=cor + ((110,) if secundario else (235,)))
+            por_saber = grupo != "peoes" and not _get(gr, "mov", i) and cor == P_GRUPO[grupo]   # só contorno
+            d.rounded_rectangle([x0_, y0_, x1_, y1_], radius=max(2, int(3 * k)), outline=cor + (235,),
+                                fill=cor + ((40,) if por_saber else (110,) if secundario else (235,)))
     # objetos que só o LiDAR vê (contorno branco, com as dimensões medidas)
     for o in (res.get("lidar") or {}).get("so_lidar", []):
         X, Y = o.get("X"), o.get("Y")

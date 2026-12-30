@@ -8,6 +8,7 @@ import numpy as np
 from percecao.aproximacao import Aproximacao, declive_robusto
 from percecao.egomovimento import EgoMovimento
 from percecao.linhas import PARAMS as LP, geometria_da_imagem, veic_para_img
+from percecao.movimento import Movimento
 from percecao.seguranca import AnaliseSeguranca
 
 W, H = 1280, 720
@@ -136,3 +137,58 @@ def test_perigo_com_histerese():
     assert estados[4] != "perigo"
     assert estados[5] == "perigo" and estados[6] == "perigo"   # 1,2 s < 1,5 x 1 s: mantém
     assert estados[7] != "perigo"
+
+
+def _estados(dist, lat=lambda t: 0.0, v=lambda t: 8.0, w=0.0, n=60, ruido=0.0, mede=lambda t: True):
+    """Estado de um veículo de 1,5 m de altura ao longo de n imagens (15 por segundo)."""
+    m, f, h, al = Movimento(), 800.0, 1.7, np.random.default_rng(0)
+    saida = []
+    for k in range(n):
+        t = k / 15.0
+        m.carro(t, v(t), w)
+        base = f * h / dist(t) + al.normal(0, ruido)              # píxeis abaixo do horizonte
+        saida.append(m.objeto(1, f * h / base, lat(t), f * 1.5 / dist(t) + al.normal(0, ruido),
+                              v(t), f * h, medir=mede(t)))
+    return saida
+
+
+def test_movimento_parado_seguidor_e_contrario():
+    assert _estados(lambda t: 6.0 + 8.0 * t, ruido=1.0)[-1] == "parado"
+    assert _estados(lambda t: 15.0, ruido=1.0)[-1] == "segue"
+    assert _estados(lambda t: 6.0 + 16.0 * t, n=45, ruido=1.0)[-1] == "contrario"
+    assert _estados(lambda t: 6.0 + 8.0 * t, n=5)[-1] == ""       # cedo demais para saber
+
+
+def test_movimento_estacionado_numa_curva():
+    """A rodar, um estacionado muda de lado na imagem sem andar."""
+    w, v, x0, y0 = 0.35, 4.0, -12.0, 2.0
+    def rel(t):                                                    # posição no nosso carro (base_link)
+        th = w * t
+        dx, dy = x0 - v / w * math.sin(th), y0 - v / w * (1 - math.cos(th))
+        return math.cos(th) * dx + math.sin(th) * dy, -math.sin(th) * dx + math.cos(th) * dy
+    assert _estados(lambda t: -1.26 - rel(t)[0], lambda t: -rel(t)[1], lambda t: v, w, n=45)[-1] == "parado"
+
+
+def test_movimento_trocas_de_carro_numa_fila():
+    """O seguidor salta para o estacionado seguinte de 6 em 6 m: continua parado."""
+    e = _estados(lambda t: 10.0 + (8.0 * t) % 6.0, n=75)
+    assert "segue" not in e and "contrario" not in e
+
+
+def test_movimento_arranque_e_memoria():
+    v = lambda t: 0.0 if t < 3.0 else min(2.0 * (t - 3.0), 8.0)
+    e = _estados(lambda t: 6.0, v=v, n=105)
+    assert e[40] == "parado" and e[-1] == "segue"
+    e = _estados(lambda t: 6.0 + 8.0 * t, mede=lambda t: t < 1.0)
+    assert e[25] == "parado" and e[-1] == ""                       # esquece ao fim de 2 s sem medida
+
+
+def test_parado_nao_se_aproxima_de_quem_anda():
+    """Um estacionado fica para trás; se a distância diminui com o nosso carro a andar, afinal vem connosco."""
+    an = AnaliseSeguranca(dict(traseira=True), LPAR)
+    an.movimento.objeto = lambda *a, **k: "parado"
+    for k in range(40):                                           # mais de 8 m andados com ele atrás
+        res = _res(24.0 - 2.0 * k / 15.0)
+        res["ego"] = {"v": 4.0, "fonte": "externa"}
+        seg = an.analisar((H, W), res, k / 15.0)
+    assert res["veic"]["mov"][0] == "" and seg["seguidor"] is not None

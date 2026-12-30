@@ -42,8 +42,9 @@ pelo movimento do chão na imagem.
 ### Objetos, distância e avisos
 
 - **Deteção:** YOLO11m com seguimento ByteTrack. A câmara decide o que é o objeto; o LiDAR, a que distância está.
-- **Parado ou a andar:** com a velocidade do carro sabe-se se o objeto está parado, nos segue ou vem em sentido
-  contrário. Os carros estacionados não dão avisos.
+- **Parado ou a andar:** cada veículo é seguido no chão, descontando o nosso andamento e as curvas. Se fica no mesmo
+  sítio está parado (a cinzento, sem dar avisos); senão anda (a azul), no nosso sentido ou em sentido contrário. Enquanto
+  não se sabe, o painel conta-o como *por saber*.
 - **Veículo atrás:** avisa abaixo da regra dos 2 segundos. As distâncias contam até ao para-choques.
 - **Perigo:** tempo até à colisão (TTC) de 1 s ou menos, confirmado em três imagens seguidas.
 - **Sinais:** um detetor e dois classificadores treinados por nós (43 tipos europeus e 159 portugueses). Sem
@@ -54,7 +55,8 @@ pelo movimento do chão na imagem.
 A imagem é passada para vista de cima e as linhas são procuradas pelo contraste com o asfalto dos dois lados,
 com parábolas ajustadas por RANSAC, como na Aula 5. Cada uma é classificada em contínua ou tracejada. As marcas
 transversais distinguem-se pelo espaçamento: três ou mais barras regulares são passadeira, pares quase colados são
-guias de abrandamento, e uma barra sozinha é linha de paragem.
+guias de abrandamento, e uma barra sozinha é linha de paragem. As guias só contam sobre chão liso e bem mais escuro do
+que a tinta, para não as confundir com a calçada.
 
 ### Mudança de faixa
 
@@ -107,25 +109,27 @@ depois, na aplicação, imagem a imagem.
 | Velocidade estimada pela câmara, comparada com o INS | 98 % |
 | Deteção de veículos, em 150 imagens | precisão 0,90 · recall 0,86 (em relação ao YOLO11x, um modelo maior) |
 | Deteção de peões, nas mesmas imagens | precisão 0,97 · recall 0,67 |
+| Veículos estacionados (103, vistos à mão) | dados como *a andar* em 2 a 4 % das imagens; *por saber* em 21 a 36 % |
+| Veículos em movimento (21, vistos à mão) | dados como *parado* em 5 a 14 %, com as paragens no trânsito incluídas; *por saber* em 12 a 22 % |
 | Estacionamento | ligou-se nas três marchas-atrás, e só nelas |
 | Tempo do YOLO11m por imagem (RTX 5060 portátil) | 17 ms; 8 ms com TensorRT |
 
 Os avisos, as marcas no chão e os sinais foram conferidos à mão, nas imagens. A deteção foi comparada com outro modelo, e
 não com uma anotação manual.
 
-**Mudança de faixa** (5913 imagens com trajetórias candidatas):
+**Mudança de faixa** (5921 imagens com trajetórias candidatas):
 
 | | livre | ocupado | proibido | incerto |
 |---|---|---|---|---|
-| Esquerda | 21 % | 38 % | 19 % | 21 % |
-| Direita | 1 % | 46 % | 9 % | 44 % |
+| Esquerda | 21 % | 39 % | 19 % | 21 % |
+| Direita | 1 % | 45 % | 9 % | 45 % |
 
 - **Trajetória válida:** existe em todas as imagens, porque ficar na faixa nunca é excluído. As outras foram excluídas por
-  não se ver faixa (56 % das imagens), por veículos vistos pela câmara (47 %), por linha contínua (23 %), pelo LiDAR (16 %)
-  e por carros parados ao lado (13 %).
-- **Lado livre:** nos 23 períodos em que a esquerda esteve livre havia sempre estrada. A direita esteve livre 5,5 s, dos
+  não se ver faixa (55 % das imagens), por veículos vistos pela câmara (46 %), por linha contínua (23 %), pelo LiDAR (16 %)
+  e por carros parados ao lado (15 %).
+- **Lado livre:** nos 22 períodos em que a esquerda esteve livre havia sempre estrada. A direita esteve livre 5,5 s, dos
   quais 1,6 s por engano, por causa de uma linha gasta junto ao lancil.
-- **De onde vem a estrada:** das linhas que a câmara vê (largura medida: 3,39 m). A posição do GNSS não chega para
+- **De onde vem a estrada:** das linhas que a câmara vê (largura medida: 3,36 m). A posição do GNSS não chega para
   escolher a faixa: sem RTK, o desvio-padrão foi de 0,3 a 0,4 m em mediana e de 12 a 15 m à saída do edifício.
 
 ![Percurso da volta, com os avisos onde aconteceram](docs/img/mapa_volta.png)
@@ -251,6 +255,8 @@ A cada push, o GitHub constrói a imagem, corre os testes e confirma que os nós
 - **A câmara é traseira:** *esquerda livre* quer dizer que há faixa e que ninguém vem de trás. Não vê quem vem de frente.
 - **O LiDAR engana-se com objetos parados:** a decoração de uma rotunda e umas grades passaram por veículos. O lado fica
   *ocupado* sem haver lá um carro. Também só vê o chão a partir de 2,2 m do para-choques.
+- **Parado ou a andar precisa de cerca de 1 s** a ver o veículo inteiro, e só vale até 60 m. Um carro que arranca atrás de
+  nós continua *parado* durante 1 a 2 s.
 - **Reflexos na estrada molhada:** falharam três linhas de paragem ao lado de passadeiras meio apagadas, e uma junta do
   asfalto passou por linha da faixa.
 - **O suporte da câmara tem folga:** rodou 2 a 3° durante a volta, o que piora as distâncias.

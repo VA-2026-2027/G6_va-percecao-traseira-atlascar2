@@ -121,7 +121,8 @@ class Pipeline:
         pe = dict(PE, **(cfg.estacionamento_params or {}))
         eixo = pe["x_eixo_tras"]
         self.seguranca = AnaliseSeguranca(
-            dict(dict(para_choques=max(0.0, self.origem_chao[0] - pe["x_para_choques"])),
+            dict(dict(para_choques=max(0.0, self.origem_chao[0] - pe["x_para_choques"]),
+                      movimento=dict(camara_x=self.origem_chao[0])),
                  **dict(cfg.seguranca_params or {}, ttc_risco=cfg.limiar_risco)),
             cfg.linhas_params) if cfg.seguranca else None
         self.ego = EgoMovimento(dict(dict(braco=self.origem_chao[0] - eixo), **(cfg.ego_params or {}))) \

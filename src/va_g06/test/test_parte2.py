@@ -1373,6 +1373,22 @@ def test_passadeira_com_barras_gastas():
     assert z(100, 100, 0, 0) == 0 and z(100, 0, 100, 0) == 0      # só duas barras: não chega
 
 
+def test_calcada_nao_e_guia_de_abrandamento():
+    from percecao.linhas import DetetorLinhas
+    d, val = DetetorLinhas(), np.ones((400, 300), np.uint8)
+    marca = ("guias", 200, 230, 80, 220)
+    estrada = np.random.default_rng(1).normal(170, 12, (400, 300)).astype(np.float32)
+    estrada[200:231] = 245.0
+    d._bruto = (estrada, None)
+    assert not d._e_calcada(marca, val, 24.0)
+    d._bruto = (np.where(estrada > 240, 200.0, estrada).astype(np.float32), None)      # pedra pouco mais clara
+    assert d._e_calcada(marca, val, 24.0)
+    pedras = np.random.default_rng(2).normal(170, 50, (400, 300)).astype(np.float32)   # chão irregular
+    pedras[200:231] = 245.0
+    d._bruto = (pedras, None)
+    assert d._e_calcada(marca, val, 24.0)
+
+
 def test_lancil_nao_e_linha_de_paragem():
     from percecao.linhas import DetetorLinhas
     d, val = DetetorLinhas(), np.ones((360, 280), bool)

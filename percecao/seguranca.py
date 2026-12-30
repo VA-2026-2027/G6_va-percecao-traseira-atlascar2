@@ -51,6 +51,7 @@ import numpy as np
 
 from .aproximacao import declive_robusto
 from .linhas import PARAMS as PARAMS_LINHAS, geometria_da_imagem, horizonte_em, img_para_chao, lateral_da_linha
+from .movimento import Movimento
 
 PARAMS = dict(
     largura_carro=1.8,      # m: com os retrovisores (a carroçaria do i-MiEV tem 1,475 m)
@@ -84,6 +85,7 @@ PARAMS = dict(
     # um veículo ao lado, cortado pela borda: quanto temos de andar, com ele sempre ali, para se saber que
     # vem connosco (um estacionado já tinha ficado para trás)
     avanco_ao_lado=8.0,     # m
+    movimento=None,         # dict: altera os PARAMS de movimento.py
     v_parado=1.5,           # m/s: |v_objeto| abaixo disto (+25 % de |v_carro|) = parado
     v_contrario=-2.0,       # m/s: v_objeto abaixo disto = sentido contrário
     traseira=True,          # câmara TRASEIRA (imagem espelhada). False p/ vídeos de câmara frontal
@@ -113,6 +115,7 @@ class AnaliseSeguranca:
         self._faixa_ant = {}      # (grupo, id) -> (faixa, t)
         self._mov_ant = {}        # (grupo, id) -> ((mov, vrel), t), medido com a caixa inteira
         self._ao_lado = {}        # (grupo, id) -> (([(t, d)], avanço nosso), t), enquanto cortado pela borda
+        self.movimento = Movimento(self.p["movimento"])
         self._avanco = {}         # (grupo, id) -> (metros que andámos desde que o vemos, t)
         self._em_marcha = []      # [(t, X, Y)] dos veículos que a câmara viu a andar connosco
         self._larg = None         # largura da faixa medida (EMA), m
@@ -137,6 +140,7 @@ class AnaliseSeguranca:
         lin = res.get("linhas") or {}
         g = geometria_da_imagem(W, H, lin, self.lp)
         v_ego, fonte_v = self.velocidade_carro(res)
+        self.movimento.carro(t, v_ego, (res.get("ego") or {}).get("w"))
         esq, dir_ = lin.get("esq"), lin.get("dir")
         div = lin.get("divisoria")
         if div and not (esq or dir_):
@@ -189,6 +193,14 @@ class AnaliseSeguranca:
                 avanco += max(v_ego or 0.0, 0.0) * max(t - ta, 0.0)
                 if oid is not None and oid >= 0:
                     self._avanco[(grupo, oid)] = (avanco, t)
+                # parado ou em movimento, pela posição da caixa no chão (movimento.py)
+                no_chao = ""
+                if grupo != "peoes" and oid is not None and oid >= 0:
+                    u = x + w / 2.0
+                    xc, yc = img_para_chao(u, v, g) if v > horizonte_em(u, g) + 3 else (0.0, 0.0)
+                    no_chao = self.movimento.objeto(
+                        (grupo, oid), xc, yc, h, v_ego, g["f"] * g["h"],
+                        medir=not borda and v < H - 3 and bool(np.isfinite(xc)))
                 # cortado pela borda, com o nosso carro a andar: o pedaço que se vê muda de imagem para
                 # imagem e "acompanha-nos", e um estacionado parecia vir connosco (_cortado). Na nossa
                 # faixa, só para quem nunca se viu inteiro: um seguidor colado continua a ser medido
@@ -200,6 +212,11 @@ class AnaliseSeguranca:
                     self._ao_lado.pop((grupo, oid), None)
                     vrel, dur = self._vel(grupo, oid, t, X, fonte)
                     mov = self._movimento(v_ego, vrel)
+                    if grupo != "peoes":        # a aproximação só serve de recurso, e para "parado"
+                        mov = no_chao or (mov if mov == "parado" else "")
+                    if mov == "parado" and grupo != "peoes" and (vrel or 0.0) > 0.5 and (v_ego or 0.0) > 1.5:
+                        mov = ""                # nós a andar para a frente e ele a aproximar-se: não está parado
+                        self._mov_ant.pop((grupo, oid), None)
                     if oid is not None and oid >= 0 and mov:
                         self._mov_ant[(grupo, oid)] = ((mov, vrel), t)
                     elif not mov:               # já longe demais para medir: há pouco estava parado
